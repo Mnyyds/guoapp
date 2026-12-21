@@ -2,7 +2,9 @@
 
 ## 介绍视频
 
-![小果影视介绍视频](docs/xiaoguo-intro.mp4)
+[![小果影视介绍视频（点击看带音乐完整版）](docs/xiaoguo-intro.gif)](docs/xiaoguo-intro.mp4)
+
+点击动图看带背景音乐的完整视频。
 
 ## 2.3.0 更新
 
