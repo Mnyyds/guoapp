@@ -2,7 +2,7 @@
 
 ## 介绍视频
 
-[![小果影视介绍视频（点击看带音乐完整版）](docs/xiaoguo-intro.gif)](docs/xiaoguo-intro.mp4)
+<a href="docs/xiaoguo-intro.mp4"><img src="docs/xiaoguo-intro.gif" alt="小果影视介绍视频" width="100%"></a>
 
 点击动图看带背景音乐的完整视频。
 
