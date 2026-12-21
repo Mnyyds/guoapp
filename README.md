@@ -2,7 +2,7 @@
 
 ## 介绍视频
 
-▶️ [观看介绍视频（开机动画进主页 + 功能介绍）](docs/xiaoguo-intro.mp4)
+![小果影视介绍视频](docs/xiaoguo-intro.mp4)
 
 ## 2.3.0 更新
 
