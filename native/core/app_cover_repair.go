@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"io"
+	"net/url"
 	"os"
 	"strings"
 	"time"
@@ -30,11 +31,70 @@ func (cache *nativeCoverCache) load(ctx context.Context, drama LibraryDrama, for
 		return path, key, err
 	}
 	address, repairErr := cache.repair(ctx, drama, force)
-	if repairErr != nil || address == "" || address == drama.Cover {
-		return "", "", err
+	if repairErr == nil && address != "" && address != drama.Cover {
+		drama.Cover = address
+		return cache.loadAddress(ctx, drama, force)
 	}
-	drama.Cover = address
-	return cache.loadAddress(ctx, drama, force)
+	// 相对封面拼错域名兜底：同一路径换模块声明的其他域名重试。
+	for _, candidate := range alternateCoverAddresses(drama) {
+		drama.Cover = candidate
+		if path, key, altErr := cache.loadAddress(ctx, drama, force); altErr == nil {
+			cache.rememberRepairAddress(drama.ID, candidate)
+			return path, key, nil
+		}
+		if ctx.Err() != nil {
+			break
+		}
+	}
+	return "", "", err
+}
+
+// alternateCoverAddresses builds same-path cover URLs on the module's
+// other declared hosts. Relative covers (e.g. horizontalCover paths)
+// resolved against the module baseUrl often land on the wrong host;
+// the real cover host is usually in the manifest host list.
+func alternateCoverAddresses(drama LibraryDrama) []string {
+	source := canonicalProviderSource(drama.Source)
+	if source == "" {
+		source = SourceFromDramaID(drama.ID)
+	}
+	descriptor, ok := registeredDescriptor(source)
+	if !ok || len(descriptor.StaticHosts) == 0 {
+		return nil
+	}
+	parsed, err := url.Parse(drama.Cover)
+	if err != nil || parsed.Path == "" || parsed.Path == "/" {
+		return nil
+	}
+	var result []string
+	for _, host := range descriptor.StaticHosts {
+		host = strings.ToLower(strings.TrimSpace(host))
+		if host == "" || strings.Contains(host, "*") || host == strings.ToLower(parsed.Hostname()) {
+			continue
+		}
+		candidate := &url.URL{Scheme: "https", Host: host, Path: parsed.Path, RawQuery: parsed.RawQuery}
+		result = append(result, candidate.String())
+		if len(result) >= 8 {
+			break
+		}
+	}
+	return result
+}
+
+func (cache *nativeCoverCache) rememberRepairAddress(id, address string) {
+	cache.mu.Lock()
+	defer cache.mu.Unlock()
+	if cache.repairs == nil {
+		cache.repairs = map[string]*nativeCoverRepair{}
+	}
+	if entry := cache.repairs[id]; entry != nil {
+		entry.address = address
+		entry.err = nil
+	} else {
+		done := make(chan struct{})
+		close(done)
+		cache.repairs[id] = &nativeCoverRepair{done: done, address: address, retryAt: time.Now().Add(5 * time.Minute)}
+	}
 }
 
 func (cache *nativeCoverCache) loadMemory(ctx context.Context, drama LibraryDrama, force bool) ([]byte, error) {
@@ -48,11 +108,21 @@ func (cache *nativeCoverCache) loadMemory(ctx context.Context, drama LibraryDram
 		return data, err
 	}
 	address, repairErr := cache.repair(ctx, drama, force)
-	if repairErr != nil || address == "" || address == drama.Cover {
-		return nil, err
+	if repairErr == nil && address != "" && address != drama.Cover {
+		drama.Cover = address
+		return cache.loadAddressMemory(ctx, drama, force)
 	}
-	drama.Cover = address
-	return cache.loadAddressMemory(ctx, drama, force)
+	for _, candidate := range alternateCoverAddresses(drama) {
+		drama.Cover = candidate
+		if data, altErr := cache.loadAddressMemory(ctx, drama, force); altErr == nil {
+			cache.rememberRepairAddress(drama.ID, candidate)
+			return data, nil
+		}
+		if ctx.Err() != nil {
+			break
+		}
+	}
+	return nil, err
 }
 
 func (cache *nativeCoverCache) repair(ctx context.Context, drama LibraryDrama, force bool) (string, error) {

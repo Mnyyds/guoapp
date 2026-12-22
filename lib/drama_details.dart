@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 
 import 'core_bridge.dart';
 import 'follow_state.dart';
+import 'scroll_activity.dart';
 import 'local_store.dart';
 import 'models.dart';
 
@@ -222,6 +223,12 @@ class DramaDetails extends ChangeNotifier {
   }
 
   static void _pumpPrefetch() {
+    // 滚动中不开新预取（已在跑的不打断），停下自动续泵，
+    // 不与可见封面抢带宽。点进详情的正常请求不受影响。
+    if (ScrollPauseGate.isScrolling) {
+      ScrollPauseGate.runWhenIdle(_pumpPrefetch, _pumpPrefetch);
+      return;
+    }
     while (_prefetchActive < 2 && _prefetchQueue.isNotEmpty) {
       final (repository, store, drama) = _prefetchQueue.removeAt(0);
       _prefetchActive++;

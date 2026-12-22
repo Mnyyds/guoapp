@@ -30,7 +30,7 @@ func CoverPathFromAny(v any) string {
 		}
 		return strings.TrimLeft(s, "/")
 	case map[string]any:
-		for _, key := range []string{"url", "src", "path", "cover", "coverUrl", "cover_url", "image", "pic", "poster"} {
+		for _, key := range []string{"url", "src", "path", "cover", "coverUrl", "cover_url", "image", "imageUrl", "image_url", "pic", "poster", "horizontalCover", "horizontal_cover", "verticalCover", "vertical_cover", "coverImage", "posterUrl", "thumbnailUrl", "thumb", "thumbnail", "banner"} {
 			if s := CoverPathFromAny(x[key]); s != "" {
 				return s
 			}

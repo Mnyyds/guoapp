@@ -7,6 +7,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../app_language.dart';
 import '../../restricted_mode.dart';
+import '../../switch_style.dart';
 
 /// 分区顺序：短剧 / 漫画 / 动漫。
 const sectionLabels = ['短剧', '漫画', '动漫'];
@@ -18,12 +19,17 @@ class SectionScope extends InheritedWidget {
     super.key,
     required this.current,
     required this.canBrowse,
+    required this.available,
     required this.onSelected,
     required super.child,
   });
 
   final int current;
   final bool canBrowse;
+
+  /// 已下载/已安装的分区下标（0 短剧恒有，1 漫画、2 动漫
+  /// 下载了才有）。有几个显示几个，只有一个不显示切换按钮。
+  final List<int> available;
   final ValueChanged<int> onSelected;
 
   static SectionScope? of(BuildContext context) =>
@@ -31,7 +37,10 @@ class SectionScope extends InheritedWidget {
 
   @override
   bool updateShouldNotify(SectionScope oldWidget) =>
-      current != oldWidget.current || canBrowse != oldWidget.canBrowse;
+      current != oldWidget.current ||
+      canBrowse != oldWidget.canBrowse ||
+      available.length != oldWidget.available.length ||
+      !available.every(oldWidget.available.contains);
 }
 
 /// 左上角模块名字旁边的上下箭头，点开下拉菜单切换短剧 / 漫画 / 动漫。
@@ -42,11 +51,13 @@ class SectionArrow extends StatelessWidget {
   Widget build(BuildContext context) {
     final scope = SectionScope.of(context);
     if (scope == null) return const SizedBox.shrink();
-    // 限制级没开：只有红果短剧，不显示分区切换箭头。
+    // 只有一个分区（只有红果）或限制级没开：不显示切换箭头。
     return ValueListenableBuilder<bool>(
       valueListenable: restrictedEnabled,
       builder: (context, restricted, _) =>
-          restricted ? _arrow(context, scope) : const SizedBox.shrink(),
+          restricted && scope.available.length > 1
+          ? _arrow(context, scope)
+          : const SizedBox.shrink(),
     );
   }
 
@@ -92,7 +103,7 @@ class SectionArrow extends StatelessWidget {
         ),
         onSelected: scope.onSelected,
         itemBuilder: (context) => [
-          for (var i = 0; i < sectionLabels.length; i++)
+          for (final i in scope.available)
             PopupMenuItem<int>(
               key: ValueKey('section-menu-$i'),
               value: i,
@@ -322,6 +333,7 @@ Future<void> loadNavPrefs() async {
         ((prefs.getDouble('navTransparency') ?? 0.38) - 0.06).clamp(0.0, 1.0);
     mergeFavorites.value = prefs.getBool('mergeFavorites') ?? false;
     restrictedEnabled.value = prefs.getBool('restrictedEnabled') ?? false;
+    switchStyle.value = SwitchStyle.byName(prefs.getString('switchStyle'));
     moduleColumns.value = prefs.getInt('moduleColumns') == 3 ? 3 : 2;
     customBackgroundPath.value = prefs.getString('customBackgroundPath');
     backgroundMaskClarity.value =

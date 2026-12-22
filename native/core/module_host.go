@@ -355,15 +355,6 @@ func (instance *jsInstance) bytesValue(data []byte) goja.Value {
 	return array
 }
 
-func (instance *jsInstance) jsonValue(value any) (goja.Value, error) {
-	encoded, err := json.Marshal(value)
-	if err != nil {
-		return nil, err
-	}
-	parse, _ := goja.AssertFunction(instance.vm.Get("JSON").ToObject(instance.vm).Get("parse"))
-	return parse(goja.Undefined(), instance.vm.ToValue(string(encoded)))
-}
-
 func (instance *jsInstance) decode(value goja.Value, target any) error {
 	stringify, _ := goja.AssertFunction(instance.vm.Get("JSON").ToObject(instance.vm).Get("stringify"))
 	encoded, err := stringify(goja.Undefined(), value)

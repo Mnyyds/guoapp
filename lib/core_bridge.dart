@@ -277,6 +277,10 @@ abstract class AppRepository {
   Future<List<SourceModule>> modules() async => const [];
   Future<ModuleStore> moduleIndex() async =>
       throw AppFailure(tr('当前环境不支持模块商店'));
+
+  /// 内置模块清单（只读安装包内嵌数据，不联网）：模块页进入即显示
+  /// 内置区，不等在线索引拉取或缓存恢复。
+  Future<List<ModuleIndexEntry>> bundledIndex() async => const [];
   Future<SourceModule> prepareModule({
     String file = '',
     String url = '',
@@ -388,6 +392,7 @@ abstract class AppRepository {
   String? knownCover(Drama drama) => null;
   CoverAsset? cachedCover(Drama drama) => null;
   void forgetCover(Drama drama) {}
+  Future<String> exportCompatRules() async => '{"version":1,"rules":[]}';
   Future<DramaDetail> detail(Drama drama);
   Future<PlaybackPlan> resolve(Drama drama, Episode episode, {int quality = 0});
   Future<PlaybackPlan> fallback(PlaybackPlan current);
@@ -398,6 +403,10 @@ abstract class AppRepository {
 class NativeRepository extends AppRepository {
   static final _coverDecoder = CoverDecoder();
   static final _coverPaths = <String, String>{};
+  // id -> 封面路径/字节二级索引：tile 构建时 O(1) 命中，
+  // 不再每张新卡线性扫描最多 2000 条键（快滑爆帧来源之一）。
+  static final _coverPathById = <String, String>{};
+  static final _memoryCoverById = <String, Uint8List>{};
   static File? _coverIndexFile;
   static Timer? _coverIndexTimer;
   static final _memoryCovers = <String, Uint8List>{};
@@ -752,16 +761,21 @@ class NativeRepository extends AppRepository {
   Future<void> clearCache() async {
     await _call({'action': 'clearCache'});
     _coverPaths.clear();
+    _coverPathById.clear();
     _coverIndexTimer?.cancel();
     try {
       await _coverIndexFile?.delete();
     } catch (_) {}
     _memoryCovers.clear();
+    _memoryCoverById.clear();
   }
 
   @override
   Future<void> syncIncognito(String mode, {bool clear = false}) async {
-    if (clear) _memoryCovers.clear();
+    if (clear) {
+      _memoryCovers.clear();
+      _memoryCoverById.clear();
+    }
     await _call({'action': 'setIncognito', 'incognito': mode, 'clear': clear});
   }
 
@@ -1204,6 +1218,16 @@ class NativeRepository extends AppRepository {
   }
 
   @override
+  Future<List<ModuleIndexEntry>> bundledIndex() async {
+    _adminPermission();
+    final result = await _call({'action': 'bundledIndex'});
+    return [
+      for (final row in result['items'] as List? ?? const [])
+        ModuleIndexEntry.fromJson(Map<String, dynamic>.from(row as Map)),
+    ];
+  }
+
+  @override
   Future<SourceModule> prepareModule({
     String file = '',
     String url = '',
@@ -1341,6 +1365,7 @@ class NativeRepository extends AppRepository {
       map.forEach((k, v) {
         if (v is String && v.isNotEmpty && File(v).existsSync()) {
           _coverPaths[k] = v;
+          _coverPathById[k.split('\u0000').first] = v;
         }
       });
     } catch (_) {}
@@ -1431,25 +1456,11 @@ class NativeRepository extends AppRepository {
     return '${drama.id}\u0000$normalized';
   }
 
-  String? _lookupCoverPath(Drama drama) {
-    final hit = _coverPaths[_coverKey(drama)];
-    if (hit != null) return hit;
-    final prefix = '${drama.id}\u0000';
-    for (final entry in _coverPaths.entries) {
-      if (entry.key.startsWith(prefix)) return entry.value;
-    }
-    return null;
-  }
+  String? _lookupCoverPath(Drama drama) =>
+      _coverPaths[_coverKey(drama)] ?? _coverPathById[drama.id];
 
-  Uint8List? _lookupMemoryCover(Drama drama) {
-    final hit = _memoryCovers[_coverKey(drama)];
-    if (hit != null) return hit;
-    final prefix = '${drama.id}\u0000';
-    for (final entry in _memoryCovers.entries) {
-      if (entry.key.startsWith(prefix)) return entry.value;
-    }
-    return null;
-  }
+  Uint8List? _lookupMemoryCover(Drama drama) =>
+      _memoryCovers[_coverKey(drama)] ?? _memoryCoverById[drama.id];
 
   @override
   bool coverCached(Drama drama) {
@@ -1472,10 +1483,8 @@ class NativeRepository extends AppRepository {
     }
     final file = _lookupCoverPath(drama);
     if (file == null) return null;
-    if (!File(file).existsSync()) {
-      _coverPaths.removeWhere((_, v) => v == file);
-      return null;
-    }
+    // 不再每张 tile 同步 stat：文件真没了走封面组件现成的
+    // errorBuilder/_failure 恢复路径。
     return CoverAsset.file(file);
   }
 
@@ -1483,10 +1492,22 @@ class NativeRepository extends AppRepository {
   void forgetCover(Drama drama) {
     final key = _coverKey(drama);
     if (_isCoverIncognito(drama)) {
-      _memoryCovers.remove(key);
+      final removed = _memoryCovers.remove(key);
+      if (removed != null && _memoryCoverById[drama.id] == removed) {
+        _memoryCoverById.remove(drama.id);
+      }
     } else {
-      _coverPaths.remove(key);
+      final removed = _coverPaths.remove(key);
+      if (removed != null && _coverPathById[drama.id] == removed) {
+        _coverPathById.remove(drama.id);
+      }
     }
+  }
+
+  @override
+  Future<String> exportCompatRules() async {
+    final data = await _call({'action': 'exportCompatRules'});
+    return data['rules'] as String? ?? '{"version":1,"rules":[]}';
   }
 
   @override
@@ -1557,7 +1578,15 @@ class NativeRepository extends AppRepository {
   String _rememberCover(String key, String path) {
     _coverPaths.remove(key);
     _coverPaths[key] = path;
-    if (_coverPaths.length > 2000) _coverPaths.remove(_coverPaths.keys.first);
+    _coverPathById[key.split('\u0000').first] = path;
+    if (_coverPaths.length > 2000) {
+      final evicted = _coverPaths.keys.first;
+      final evictedPath = _coverPaths.remove(evicted);
+      final evictedId = evicted.split('\u0000').first;
+      if (_coverPathById[evictedId] == evictedPath) {
+        _coverPathById.remove(evictedId);
+      }
+    }
     _coverIndexTimer?.cancel();
     _coverIndexTimer = Timer(const Duration(milliseconds: 800), () {
       final file = _coverIndexFile;
@@ -1574,8 +1603,14 @@ class NativeRepository extends AppRepository {
   Uint8List _rememberMemoryCover(String key, Uint8List bytes) {
     _memoryCovers.remove(key);
     _memoryCovers[key] = bytes;
+    _memoryCoverById[key.split('\u0000').first] = bytes;
     if (_memoryCovers.length > 200) {
-      _memoryCovers.remove(_memoryCovers.keys.first);
+      final evicted = _memoryCovers.keys.first;
+      final evictedBytes = _memoryCovers.remove(evicted);
+      final evictedId = evicted.split('\u0000').first;
+      if (_memoryCoverById[evictedId] == evictedBytes) {
+        _memoryCoverById.remove(evictedId);
+      }
     }
     return bytes;
   }

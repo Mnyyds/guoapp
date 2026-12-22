@@ -213,6 +213,25 @@ class LocalStore extends ChangeNotifier {
   );
 
   Future<void> _initialize() async {
+    // 内置分区默认迁移（2.4.4）：全新安装只自带红果，漫画/动漫
+    // 要去模块「内置」下载才有；老用户（已有本地数据）保持原样，
+    // 已装的分区和数据不误删。只迁移一次并写明标记。
+    try {
+      if (preferences.getBool('section.defaults.v2') == null) {
+        final existing =
+            await files.exists() ||
+            preferences.getKeys().any((key) => !key.startsWith('section.'));
+        for (final key in const [
+          'section.manga.installed',
+          'section.anime.installed',
+        ]) {
+          if (preferences.getBool(key) == null) {
+            await preferences.setBool(key, existing);
+          }
+        }
+        await preferences.setBool('section.defaults.v2', true);
+      }
+    } catch (_) {}
     try {
       await _load();
     } on FileSystemException catch (error) {
@@ -716,16 +735,21 @@ class LocalStore extends ChangeNotifier {
   bool get followSystemColor => _backupFlag('followSystemColor');
   ThemeColor get themeColor =>
       ThemeColor.byName(_settings['themeColor']) ?? ThemeColor.orange;
-  // 内置分区（漫画/动漫）：下载就有，模块里可卸载，卸载后分区为空，
-  // 在模块「内置」里可重新安装。短剧分区靠内置红果模块卸载。
+  // 内置分区（漫画/动漫）：新装默认没有，去模块「内置」下载才有，
+  // 可卸载，卸载后分区消失。短剧分区靠内置红果模块。
   bool get mangaSectionInstalled =>
-      preferences.getBool('section.manga.installed') ?? true;
+      preferences.getBool('section.manga.installed') ?? false;
   bool get animeSectionInstalled =>
-      preferences.getBool('section.anime.installed') ?? true;
-  Future<void> setMangaSectionInstalled(bool value) =>
-      preferences.setBool('section.manga.installed', value);
-  Future<void> setAnimeSectionInstalled(bool value) =>
-      preferences.setBool('section.anime.installed', value);
+      preferences.getBool('section.anime.installed') ?? false;
+  Future<void> setMangaSectionInstalled(bool value) async {
+    await preferences.setBool('section.manga.installed', value);
+    notifyListeners();
+  }
+
+  Future<void> setAnimeSectionInstalled(bool value) async {
+    await preferences.setBool('section.anime.installed', value);
+    notifyListeners();
+  }
 
   bool get desktopSidebar => preferences.getBool('desktopSidebar') ?? false;
   bool get sideBarExpanded => preferences.getBool('sideBarExpanded') ?? true;

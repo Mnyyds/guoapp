@@ -11,6 +11,7 @@ import 'package:flutter/material.dart';
 
 import '../app_language.dart';
 import '../ui/shell/app_shell.dart' show openPage;
+import '../ui/widgets/app_switch.dart';
 import '../ui/widgets/group_card.dart';
 import '../ui/widgets/page_header.dart';
 import 'proxy_routing.dart';
@@ -231,7 +232,12 @@ class _VpnViewState extends State<VpnView> {
         };
       }
 
-      visible.sort((a, b) => rank(a).compareTo(rank(b)));
+      // rank 预计算一遍：比较器里反复解析延迟是 O(n log n) 次
+      // 查表，几百节点测速重建时每 120ms 一轮明显顿挫。
+      final ranks = {for (final node in visible) node.name: rank(node)};
+      visible.sort(
+        (a, b) => (ranks[a.name] ?? 0).compareTo(ranks[b.name] ?? 0),
+      );
     }
     return visible;
   }
@@ -283,7 +289,8 @@ class _VpnViewState extends State<VpnView> {
                   ),
                   _modulesCard(context),
                   _subscriptionCard(context),
-                  if (controller.nodes.isNotEmpty) _actionsCard(context, group),
+                  if (controller.nodes.isNotEmpty)
+                    _actionsCard(context, group, visibleNodes),
                   if (groups.isNotEmpty)
                     SingleChildScrollView(
                       scrollDirection: Axis.horizontal,
@@ -394,7 +401,7 @@ class _VpnViewState extends State<VpnView> {
                       height: 24,
                       child: CircularProgressIndicator(strokeWidth: 2.5),
                     )
-                  : Switch(
+                  : AppSwitch(
                       value: controller.running || controller.desiredRunning,
                       onChanged: _toggle,
                     ),
@@ -611,9 +618,14 @@ class _VpnViewState extends State<VpnView> {
     );
   }
 
-  Widget _actionsCard(BuildContext context, ProxyGroupInfo? group) {
+  Widget _actionsCard(
+    BuildContext context,
+    ProxyGroupInfo? group,
+    List<ProxyNodeInfo> visibleNodes,
+  ) {
     final controller = _controller;
-    final names = [for (final node in _visibleNodes(group)) node.name];
+    // 复用 build 已算好的可见节点，不再整表重算一遍。
+    final names = [for (final node in visibleNodes) node.name];
     return GroupCard(
       children: [
         ListTile(
@@ -652,7 +664,7 @@ class _VpnViewState extends State<VpnView> {
             width: 52,
             child: Align(
               alignment: Alignment.centerRight,
-              child: Switch(
+              child: AppSwitch(
                 value: controller.sortByDelay,
                 onChanged: controller.setSortByDelay,
               ),

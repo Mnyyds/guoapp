@@ -27,11 +27,6 @@ type nativeOfflineDanmaku struct {
 	Items      []DanmakuItem `json:"items"`
 }
 
-func readOfflineDanmaku(path string) (nativeOfflineDanmaku, bool) {
-	cached, _, _, ok := readOfflineDanmakuWithMeta(path)
-	return cached, ok
-}
-
 func readOfflineDanmakuWithMeta(path string) (nativeOfflineDanmaku, int64, int64, bool) {
 	info, err := os.Stat(path)
 	if err != nil || !info.Mode().IsRegular() || info.Size() <= 0 || info.Size() > danmakuMaxFileBytes {

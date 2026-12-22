@@ -7,9 +7,10 @@ import 'core_bridge.dart';
 import 'models.dart';
 
 /// 预加载下一集的缓冲门槛：当前集缓冲领先量足够才允许预加载
-/// 抢带宽。此前领先 1.5 秒就触发，Go 核心预取最高 4MiB 与
-/// 当前集分片同抢一条慢线路，当前集随即再缓冲。片尾剩余
-/// 不足 45 秒时放宽到 3 秒，保证切集前来得及准备。
+/// 抢带宽。短剧一集短、用户常看几秒就上下滑切集，门槛太高
+/// （旧版中段要领先 8 秒）导致切集时下一集根本没准备好，
+/// 每集黑屏转圈 1-2 秒。现中段领先 3 秒、片尾领先 2 秒即
+/// 准备；预取量有上限且当前集已缓冲 3 秒，不会拖垮当前集。
 /// 非播放（暂停/停播）一律不预加载：用户要求没播放视频时
 /// 不消耗订阅流量（封面提前加载除外），暂停在片尾也不例外。
 bool preloadBufferReady({
@@ -19,8 +20,8 @@ bool preloadBufferReady({
   required bool playing,
 }) {
   if (!playing || buffering) return false;
-  if (remainingMs <= 45000) return aheadMs >= 3000;
-  return aheadMs >= 8000;
+  if (remainingMs <= 45000) return aheadMs >= 2000;
+  return aheadMs >= 3000;
 }
 
 class PlaybackPreloader extends ChangeNotifier {

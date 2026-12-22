@@ -10,11 +10,13 @@ import '../../content_translation.dart';
 import '../../dock_preferences.dart';
 import '../../local_store.dart';
 import '../../page_animation.dart';
+import '../../switch_style.dart';
 import '../../theme_color.dart';
 import '../app_scope.dart';
 import '../sections/section_switcher.dart';
 import '../shell/navigation_dock.dart';
 import '../theme/motion.dart';
+import '../widgets/app_switch.dart';
 import '../widgets/slider_tile.dart';
 import '../theme/app_theme.dart';
 import '../widgets/focus_ring.dart';
@@ -183,6 +185,15 @@ class AppearanceSettings extends StatelessWidget {
           value: platformDisplayMode(store.displayMode),
           onChanged: (value) =>
               saveSetting(context, () => store.setDisplayMode(value)),
+        ),
+        ValueListenableBuilder<SwitchStyle>(
+          valueListenable: switchStyle,
+          builder: (context, style, _) => SettingsTile(
+            title: tr('开关样式'),
+            subtitle: tr('全 App 开关外观，默认经典昼夜'),
+            value: style.label,
+            onTap: () => _chooseSwitchStyle(context),
+          ),
         ),
         ValueTile(
           title: tr('页面动画'),
@@ -859,5 +870,46 @@ class _MaterialButton extends StatelessWidget {
         ),
       ),
     );
+  }
+}
+
+Future<void> _chooseSwitchStyle(BuildContext context) async {
+  final selected = await showDialog<SwitchStyle>(
+    context: context,
+    builder: (context) => SimpleDialog(
+      title: Text(tr('开关样式')),
+      children: [
+        for (final style in SwitchStyle.values)
+          ListTile(
+            contentPadding: const EdgeInsets.symmetric(horizontal: 24),
+            title: Text(style.label),
+            trailing: Row(
+              mainAxisSize: MainAxisSize.min,
+              spacing: 10,
+              children: [
+                IgnorePointer(
+                  child: AppSwitch(
+                    value: true,
+                    onChanged: (_) {},
+                    styleOverride: style,
+                  ),
+                ),
+                Icon(
+                  style == switchStyle.value
+                      ? Icons.check_rounded
+                      : Icons.circle_outlined,
+                  color: style == switchStyle.value
+                      ? Theme.of(context).colorScheme.primary
+                      : Theme.of(context).colorScheme.outlineVariant,
+                ),
+              ],
+            ),
+            onTap: () => Navigator.pop(context, style),
+          ),
+      ],
+    ),
+  );
+  if (selected != null && selected != switchStyle.value) {
+    await saveSwitchStyle(selected);
   }
 }

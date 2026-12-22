@@ -14,6 +14,7 @@ import '../../source_catalog.dart';
 import '../app_scope.dart';
 import '../detail/detail_page.dart';
 import '../theme/motion.dart';
+import '../widgets/app_switch.dart';
 import '../widgets/category_tabs.dart';
 import '../widgets/choice_panel.dart';
 import '../widgets/drama_grid.dart';
@@ -217,7 +218,9 @@ class _SearchPageState extends State<SearchPage> {
             _globalFlush = null;
             final pending = _globalPending;
             _globalPending = null;
-            if (!mounted || generation != _globalGeneration || pending == null) {
+            if (!mounted ||
+                generation != _globalGeneration ||
+                pending == null) {
               return;
             }
             setState(() {
@@ -271,7 +274,7 @@ class _SearchPageState extends State<SearchPage> {
                 color: theme.colorScheme.onSurfaceVariant,
               ),
             ),
-          Switch(value: _globalSearch, onChanged: _toggleGlobalSearch),
+          AppSwitch(value: _globalSearch, onChanged: _toggleGlobalSearch),
         ],
       ),
     );
@@ -491,7 +494,7 @@ class _SearchPageState extends State<SearchPage> {
       builder: (context, _) => AutoLoadMore(
         feed: results,
         child: CustomScrollView(
-          scrollCacheExtent: const ScrollCacheExtent.pixels(2400),
+          scrollCacheExtent: const ScrollCacheExtent.pixels(1000),
           dragStartBehavior: AppScope.dragStartOf(context),
           slivers: [
             SliverPadding(
@@ -552,7 +555,7 @@ class _SearchPageState extends State<SearchPage> {
       key: ValueKey(('global-results', _submitted)),
       listenable: widget.store,
       builder: (context, _) => CustomScrollView(
-        scrollCacheExtent: const ScrollCacheExtent.pixels(2400),
+        scrollCacheExtent: const ScrollCacheExtent.pixels(1000),
         dragStartBehavior: AppScope.dragStartOf(context),
         slivers: [
           if (_globalSearching || _globalFailed > 0)

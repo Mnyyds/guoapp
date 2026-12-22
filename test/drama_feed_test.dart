@@ -124,6 +124,70 @@ void main() {
     expect(feed.items, [b]);
   });
 
+  test('pull refresh merges first page and keeps loaded pages', () async {
+    final d = drama('d');
+    var refreshed = false;
+    final pages = <int>[];
+    final feed = feedOf(
+      DramaFeed(
+        load: (page, force) async {
+          pages.add(page);
+          if (force) {
+            refreshed = true;
+            return CatalogPage([d, a], hasMore: true);
+          }
+          return page == 1
+              ? CatalogPage([a, b], hasMore: true)
+              : CatalogPage([c], page: 2, hasMore: true);
+        },
+      ),
+    );
+    await feed.reload();
+    await feed.loadMore();
+    expect(feed.items, [a, b, c]);
+
+    await feed.reload(force: true);
+    expect(refreshed, isTrue);
+    // 新内容 d 插入最前，已加载 b/c 保留不丢、不重排。
+    expect(feed.items.map((e) => e.id), [
+      'hongguo:d',
+      'hongguo:a',
+      'hongguo:b',
+      'hongguo:c',
+    ]);
+    // 分页进度不回退：下次加载更多拉第 3 页，不重复已加载页。
+    await feed.loadMore();
+    expect(pages, [1, 2, 1, 3]);
+  });
+
+  test(
+    'pull refresh failure keeps old items and can still load more',
+    () async {
+      var failRefresh = false;
+      final feed = feedOf(
+        DramaFeed(
+          load: (page, force) async {
+            if (force && failRefresh) throw StateError('刷新失败');
+            return page == 1
+                ? CatalogPage([a, b], hasMore: true)
+                : CatalogPage([c], page: 2);
+          },
+        ),
+      );
+      await feed.reload();
+      failRefresh = true;
+      await feed.reload(force: true);
+      expect(feed.items, [a, b]);
+      expect(feed.error, contains('刷新失败'));
+      expect(feed.errorIsRefresh, isTrue);
+      expect(feed.canLoadMore, isTrue);
+
+      await feed.loadMore();
+      expect(feed.items, [a, b, c]);
+      expect(feed.error, isEmpty);
+    },
+  );
+
   test('a failure is shown until the next reload succeeds', () async {
     var fail = true;
     final feed = feedOf(

@@ -8,6 +8,7 @@ import 'package:flutter/services.dart';
 
 import '../../restricted_mode.dart';
 import '../../page_animation.dart';
+import '../../scroll_activity.dart';
 import '../theme/app_theme.dart';
 import 'page_transition.dart';
 import '../../app_language.dart';
@@ -138,6 +139,11 @@ class AppShellState extends State<AppShell>
     loadNavPrefs();
     mergeFavorites.addListener(_mergeChanged);
     restrictedEnabled.addListener(_restrictedChanged);
+    _sectionsInstalled = (
+      widget.store.mangaSectionInstalled,
+      widget.store.animeSectionInstalled,
+    );
+    widget.store.addListener(_sectionsChanged);
     WidgetsBinding.instance.addObserver(this);
     FocusManager.instance.addListener(_followFocus);
     WidgetsBinding.instance.addPostFrameCallback((_) async {
@@ -146,11 +152,7 @@ class AppShellState extends State<AppShell>
         await offerRestoredModules(context, widget.store);
       } catch (_) {}
       if (!mounted) return;
-      // 进 APP 首帧后立即预加载漫画+动漫数据与封面（此前延后
-      // 3 秒/1.5 秒，用户很快点进分区时预加载还没开始，看起来
-      // 没生效）；封面预热限并发，不抢首屏滑动。
-      unawaited(preloadMangaSection(widget.store, context));
-      unawaited(preloadAnimeSection(widget.store));
+      // 动漫/漫画不预加载：没进不耗流量，进分区当场加载。
       _startupTimer = Timer(const Duration(seconds: 2), () {
         if (!mounted) return;
         unawaited(checkModuleUpdatesAtStartup(context, widget.store));
@@ -209,6 +211,25 @@ class AppShellState extends State<AppShell>
     setState(() {});
   }
 
+  (bool, bool)? _sectionsInstalled;
+
+  void _sectionsChanged() {
+    if (!mounted) return;
+    final now = (
+      widget.store.mangaSectionInstalled,
+      widget.store.animeSectionInstalled,
+    );
+    if (now == _sectionsInstalled) return;
+    _sectionsInstalled = now;
+    // 当前分区被卸载：切回短剧首页。
+    if ((_tab == AppTab.manga && !now.$1) ||
+        (_tab == AppTab.anime && !now.$2)) {
+      _tab = AppTab.explore;
+      _visitedTabs.add(_tab);
+    }
+    setState(() {});
+  }
+
   void _mergeChanged() {
     if (!mounted) return;
     // 勾选合并时红果消失，若正停在红果就切到收藏。
@@ -223,6 +244,7 @@ class AppShellState extends State<AppShell>
   void dispose() {
     mergeFavorites.removeListener(_mergeChanged);
     restrictedEnabled.removeListener(_restrictedChanged);
+    widget.store.removeListener(_sectionsChanged);
     WidgetsBinding.instance.removeObserver(this);
     FocusManager.instance.removeListener(_followFocus);
     for (final node in _tabFocus) {
@@ -519,18 +541,37 @@ class AppShellState extends State<AppShell>
     final covered = _navigator?.canPop() ?? false;
     // 进出详情不改 _bars：导航与头顶位置固定保持原样，
     // 返回时不自动回位动画，否则页面上下窜、导航跳。
-    final pages = ShellForeground(
-      foreground: foreground,
-      child: SectionScope(
-        current: _sectionTabs.indexOf(_tab).clamp(0, 2),
-        canBrowse: widget.store.canBrowse,
-        onSelected: (index) {
-          final tab = _sectionTabs[index];
-          if (!restrictedEnabled.value && tab != AppTab.explore) return;
-          if (tab == AppTab.explore && !widget.store.canBrowse) return;
-          _select(tab);
-        },
-        child: stack,
+    // 全形态共用：把页面滚动喂给 ScrollPauseGate，后台封面
+    // 预热/详情预取在滚动中暂停开新任务、停下恢复，不抢
+    // 可见封面的带宽与主线程。只观察不吞通知。
+    final pages = NotificationListener<ScrollNotification>(
+      onNotification: ScrollPauseGate.handle,
+      child: ShellForeground(
+        foreground: foreground,
+        child: SectionScope(
+          current: _sectionTabs.indexOf(_tab).clamp(0, 2),
+          canBrowse: widget.store.canBrowse,
+          // 分区按已下载动态生成：短剧恒有，漫画/动漫下载了才有；
+          // 只有一个时左上角不显示切换按钮。
+          available: [
+            0,
+            if (widget.store.mangaSectionInstalled) 1,
+            if (widget.store.animeSectionInstalled) 2,
+          ],
+          onSelected: (index) {
+            final tab = _sectionTabs[index];
+            if (!restrictedEnabled.value && tab != AppTab.explore) return;
+            if (tab == AppTab.manga && !widget.store.mangaSectionInstalled) {
+              return;
+            }
+            if (tab == AppTab.anime && !widget.store.animeSectionInstalled) {
+              return;
+            }
+            if (tab == AppTab.explore && !widget.store.canBrowse) return;
+            _select(tab);
+          },
+          child: stack,
+        ),
       ),
     );
     return PopScope(

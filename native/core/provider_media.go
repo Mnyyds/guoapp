@@ -86,6 +86,42 @@ func (d *Downloader) providerURLCandidates(ctx context.Context, raw string) []st
 	return candidates
 }
 
+// isTokenAuthError reports whether a module call failed because its session
+// token was rejected (e.g. "API 错误 5009: invalid token"). Modules are
+// expected to refresh their token and retry internally; the app additionally
+// retries the call once so a module that invalidates its token on failure
+// recovers without the user tapping retry.
+func isTokenAuthError(err error) bool {
+	if err == nil {
+		return false
+	}
+	message := strings.ToLower(err.Error())
+	if !strings.Contains(message, "token") {
+		return false
+	}
+	for _, marker := range []string{"invalid", "expired", "expire", "失效", "过期", "无效", "5009", "5005", "401"} {
+		if strings.Contains(message, marker) {
+			return true
+		}
+	}
+	return false
+}
+
+// retryOnTokenError runs call, and on a token-auth failure waits briefly and
+// runs it once more.
+func retryOnTokenError[T any](ctx context.Context, call func() (T, error)) (T, error) {
+	result, err := call()
+	if err == nil || !isTokenAuthError(err) || ctx.Err() != nil {
+		return result, err
+	}
+	select {
+	case <-ctx.Done():
+		return result, err
+	case <-time.After(300 * time.Millisecond):
+	}
+	return call()
+}
+
 func (d *Downloader) resolveProviderMedia(ctx context.Context, task Task) (ProviderMedia, error) {
 	chapter := task.Chapter
 	chapter.Source = canonicalProviderSource(chapter.Source)
@@ -96,7 +132,7 @@ func (d *Downloader) resolveProviderMedia(ctx context.Context, task Task) (Provi
 	if !ok {
 		return ProviderMedia{}, fmt.Errorf("unsupported provider source: %s", chapter.Source)
 	}
-	return p.ResolveMedia(ctx, task)
+	return retryOnTokenError(ctx, func() (ProviderMedia, error) { return p.ResolveMedia(ctx, task) })
 }
 
 func (d *Downloader) finishProviderMedia(ctx context.Context, media ProviderMedia, source string) (ProviderMedia, error) {
@@ -259,15 +295,6 @@ func providerRefererForURL(candidate, fallback string) string {
 	}
 	previous.Fragment = ""
 	return previous.String()
-}
-
-func (d *Downloader) GetHuangguoChapters(ctx context.Context, source, sourceID string) (string, []Chapter, error) {
-	p, ok := d.provider(source)
-	if !ok {
-		return "", nil, fmt.Errorf("unsupported provider source: %s", source)
-	}
-	drama, chapters, err := p.Detail(ctx, sourceID)
-	return drama.DisplayTitle(), chapters, err
 }
 
 func (d *Downloader) repairCover(drama LibraryDrama) string {

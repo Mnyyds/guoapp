@@ -155,19 +155,23 @@ class _CategoryTabsState<T> extends State<CategoryTabs<T>> {
                           ? slide
                           : const Duration(milliseconds: 500),
                       curve: StringersSprings.gooeyLead,
-                      builder: (context, index, child) => CustomPaint(
-                        key: _row,
-                        foregroundPainter: form == FormFactor.window
-                            ? null
-                            : _TabUnderline(
-                                pager: index == selected ? widget.pager : null,
-                                row: _row,
-                                tabs: tabKeys,
-                                index: index,
-                                padding: padding,
-                                color: colors.primary,
-                              ),
-                        child: child,
+                      builder: (context, index, child) => RepaintBoundary(
+                        child: CustomPaint(
+                          key: _row,
+                          foregroundPainter: form == FormFactor.window
+                              ? null
+                              : _TabUnderline(
+                                  pager: index == selected
+                                      ? widget.pager
+                                      : null,
+                                  row: _row,
+                                  tabs: tabKeys,
+                                  index: index,
+                                  padding: padding,
+                                  color: colors.primary,
+                                ),
+                          child: child,
+                        ),
                       ),
                       child: Row(
                         crossAxisAlignment: CrossAxisAlignment.stretch,

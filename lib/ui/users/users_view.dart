@@ -6,6 +6,7 @@ import '../../app_language.dart';
 import '../../local_profiles.dart';
 import '../../local_store.dart';
 import '../../models.dart';
+import '../../restricted_mode.dart';
 import '../settings/settings_rows.dart';
 import '../settings/settings_sections.dart';
 import '../theme/motion.dart';
@@ -114,6 +115,20 @@ class UsersView extends StatelessWidget {
                     ? (value) =>
                           saveSetting(context, () => store.setForceLogin(value))
                     : null,
+              ),
+              // 限制级开关从编辑用户页挪到用户页（存储键与生效
+              // 逻辑不变，已打开的状态不丢）；仅管理员可切换，
+              // 与原来在编辑页的权限一致。
+              ValueListenableBuilder<bool>(
+                valueListenable: restrictedEnabled,
+                builder: (context, restricted, _) => SwitchTile(
+                  title: tr('限制级'),
+                  subtitle: admin
+                      ? tr('打开后才能看限制级模块、动漫和漫画；关闭时只有红果')
+                      : adminOnly,
+                  value: restricted,
+                  onChanged: admin ? saveRestrictedEnabled : null,
+                ),
               ),
               if (store.profile.protected)
                 SettingsTile(

@@ -297,20 +297,6 @@ class _UserEditorState extends State<UserEditor> {
             ),
           ],
         ),
-        const SizedBox(height: 12),
-        GroupCard(
-          children: [
-            ValueListenableBuilder<bool>(
-              valueListenable: restrictedEnabled,
-              builder: (context, restricted, _) => SwitchTile(
-                title: tr('限制级'),
-                subtitle: tr('打开后才能看限制级模块、动漫和漫画；关闭时只有红果'),
-                value: restricted,
-                onChanged: saveRestrictedEnabled,
-              ),
-            ),
-          ],
-        ),
         if (canClear) ...[
           const SizedBox(height: 12),
           GroupCard(

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 import 'dart:ui';
 
@@ -226,6 +227,8 @@ class _CoverImageState extends State<CoverImage>
   bool _retryQueued = false;
   bool _cacheRecovered = false;
   CoverAsset? _failedAsset;
+  Timer? _autoRetryTimer;
+  int _autoRetries = 0;
 
   @override
   void initState() {
@@ -264,11 +267,27 @@ class _CoverImageState extends State<CoverImage>
         oldWidget.drama.cover != widget.drama.cover) {
       _failed = _retryOnFailure = _cacheRecovered = false;
       _failedAsset = null;
+      _autoRetries = 0;
+      _autoRetryTimer?.cancel();
+      _autoRetryTimer = null;
       _revision = widget.repository.catalogUpdates.coverRevision(
         widget.drama.id,
       );
       _load();
+    } else if (_failed && _autoRetryTimer == null && _autoRetries < 8) {
+      // 滚动回来/重新进入页面时占位卡自动重新请求，不一直占位。
+      _scheduleAutoRetry(const Duration(milliseconds: 800));
     }
+  }
+
+  void _scheduleAutoRetry(Duration delay) {
+    if (_autoRetryTimer != null || _autoRetries >= 8) return;
+    _autoRetryTimer = Timer(delay, () {
+      _autoRetryTimer = null;
+      if (!mounted || !_failed) return;
+      _autoRetries++;
+      _retry(_failedAsset);
+    });
   }
 
   void _resetFade() {
@@ -310,6 +329,7 @@ class _CoverImageState extends State<CoverImage>
 
   @override
   void dispose() {
+    _autoRetryTimer?.cancel();
     _request?.cancel();
     _resetFade();
     widget.repository.catalogUpdates.removeDramaListener(
@@ -407,6 +427,17 @@ class _CoverImageState extends State<CoverImage>
     _failed = true;
     _failedAsset = asset;
     if (_retryOnFailure) _queueRetry();
+    // 失败自动重试（退避）：网络抖动/并发超时/上游刚补封面时
+    // 不用用户手动刷新，占位卡自己恢复。
+    const delays = [
+      Duration(seconds: 2),
+      Duration(seconds: 5),
+      Duration(seconds: 12),
+      Duration(seconds: 30),
+    ];
+    if (_autoRetries < delays.length) {
+      _scheduleAutoRetry(delays[_autoRetries]);
+    }
     if (!widget.retryable) return widget.placeholder;
     return Stack(
       fit: StackFit.expand,
@@ -432,6 +463,12 @@ class _CoverImageState extends State<CoverImage>
     int? frame,
     bool wasSynchronouslyLoaded,
   ) {
+    if (frame != null && _failed) {
+      _failed = false;
+      _autoRetries = 0;
+      _autoRetryTimer?.cancel();
+      _autoRetryTimer = null;
+    }
     if (wasSynchronouslyLoaded || _fadeComplete) return child;
     if (frame == null) {
       _asyncDecoding = true;
@@ -466,6 +503,9 @@ class _CoverImageState extends State<CoverImage>
       return Image.memory(
         bytes,
         fit: BoxFit.cover,
+        // 网格封面缩放采样降一档：滚动 raster 更便宜，卡面尺寸下
+        // 与 medium 观感无差（漫画封面已用 low）。
+        filterQuality: FilterQuality.low,
         cacheWidth: widget.decodeWidth,
         opacity: opacity,
         excludeFromSemantics: true,
@@ -476,6 +516,7 @@ class _CoverImageState extends State<CoverImage>
     return Image.file(
       File(asset.path!),
       fit: BoxFit.cover,
+      filterQuality: FilterQuality.low,
       cacheWidth: widget.decodeWidth,
       opacity: opacity,
       excludeFromSemantics: true,

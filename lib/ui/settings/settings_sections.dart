@@ -129,7 +129,7 @@ class SettingsSection extends StatelessWidget {
               SettingsGroup.privacy => _privacy(context),
               SettingsGroup.download => _download(context),
               SettingsGroup.network => _network(context),
-              SettingsGroup.data => _data(),
+              SettingsGroup.data => _data(context),
               SettingsGroup.users => [UsersView(store: store, open: open)],
               SettingsGroup.about => _about(context),
               SettingsGroup.appearance => const [],
@@ -737,10 +737,29 @@ class SettingsSection extends StatelessWidget {
         await store.setAutoExport(value);
       });
 
-  List<Widget> _data() => [
+  List<Widget> _data(BuildContext context) => [
     WebDavCard(store: store),
     _BackupCard(store: store),
     DataCard(store: store),
+    SettingsCard(
+      children: [
+        SettingsTile(
+          icon: Icons.rule_rounded,
+          title: tr('导出已学兼容规则'),
+          subtitle: tr('复制 App 自动学到的封面兼容规则，可发给维护者写回仓库'),
+          onTap: () async {
+            final rules = await AppScope.of(
+              context,
+            ).repository.exportCompatRules();
+            await Clipboard.setData(ClipboardData(text: rules));
+            if (!context.mounted) return;
+            ScaffoldMessenger.of(
+              context,
+            ).showSnackBar(SnackBar(content: Text(tr('已学兼容规则已复制'))));
+          },
+        ),
+      ],
+    ),
   ];
 
   List<Widget> _network(BuildContext context) {

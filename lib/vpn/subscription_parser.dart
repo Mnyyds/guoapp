@@ -1443,6 +1443,12 @@ String injectClashConfig(String yaml, {String mode = 'rule'}) {
           multiLine: true,
         ),
         (m) => '${m.group(1)}lazy: true',
+      )
+      // 健康检查/provider 更新间隔拉到一天：核心保活期间不在
+      // 后台周期测速偷跑流量，手动测速照常。
+      .replaceAllMapped(
+        RegExp(r'(?<![-\w])interval(\s*:\s*)\d+'),
+        (m) => 'interval${m.group(1)}86400',
       );
   final header = emitYaml({
     'mixed-port': 7890,

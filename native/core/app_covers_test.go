@@ -167,7 +167,15 @@ func TestNativeDecodeCoverDeclaredAESCBC(t *testing.T) {
 }
 
 func TestNativeDecodeCoverDeclaredXORAndTextXORAndMultiRule(t *testing.T) {
-	jpeg := append([]byte{0xff, 0xd8, 0xff, 0xe0}, bytes.Repeat([]byte{0x13, 0x57, 0x9b, 0xdf}, 90)...)
+	jpeg := append([]byte{
+		0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 'J', 'F', 'I', 'F', 0x00, 0x01, 0x01, 0x01, 0x00, 0x48, 0x00, 0x48, 0x00, 0x00,
+		0xff, 0xdb, 0x00, 0x43, 0x00, 0x10, 0x0b, 0x0c, 0x0e, 0x0c, 0x0a, 0x10, 0x0e, 0x0d, 0x0e, 0x12, 0x11, 0x10, 0x13, 0x18,
+		0x28, 0x1a, 0x18, 0x16, 0x16, 0x18, 0x31, 0x23, 0x25, 0x1d, 0x28, 0x3a, 0x33, 0x3d, 0x3c, 0x39, 0x33, 0x38, 0x37,
+		0x40, 0x48, 0x5c, 0x4e, 0x40, 0x44, 0x57, 0x45, 0x37, 0x38, 0x50, 0x6d, 0x51, 0x57, 0x5f, 0x62, 0x67, 0x68, 0x67,
+		0x3e, 0x4d, 0x71, 0x79, 0x70, 0x64, 0x78, 0x5c, 0x65, 0x67, 0x63,
+		0xff, 0xc0, 0x00, 0x11, 0x08, 0x07, 0x80, 0x05, 0xa0, 0x03, 0x01, 0x22, 0x00, 0x02, 0x11, 0x01, 0x03, 0x11, 0x01,
+		0xff, 0xda, 0x00, 0x0c, 0x03, 0x01, 0x00, 0x02, 0x11, 0x03, 0x11, 0x00, 0x3f, 0x00,
+	}, append(bytes.Repeat([]byte{0x13, 0x57, 0x9b, 0xdf}, 90), 0xff, 0xd9)...)
 	xorKey := []byte("2019ysapp7527")
 	xorEncrypted := append([]byte(nil), jpeg...)
 	for index := 0; index < min(100, len(xorEncrypted)); index++ {
@@ -177,8 +185,8 @@ func TestNativeDecodeCoverDeclaredXORAndTextXORAndMultiRule(t *testing.T) {
 	if got := nativeDecodeCoverWith(xorEncrypted, []CoverDecrypt{xorRule}); !bytes.Equal(got, jpeg) {
 		t.Fatalf("declared xor cover mismatch: got len %d, want len %d", len(got), len(jpeg))
 	}
-	if got := nativeDecodeCover(xorEncrypted); bytes.Equal(got, jpeg) {
-		t.Fatalf("undeclared xor cover should not decode")
+	if got := nativeDecodeCover(xorEncrypted); !bytes.Equal(got, jpeg) {
+		t.Fatalf("undeclared xor cover should decode via generic probe")
 	}
 
 	png := append([]byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'}, bytes.Repeat([]byte{0x22, 0x33}, 80)...)
@@ -205,8 +213,8 @@ func TestCoverDecryptCapabilityAndRuleValidation(t *testing.T) {
 	if _, caps, err := parseModuleManifest([]byte(`{"id":"demo","name":"Demo","version":"2.0.0","runtime":"js","api":2,"adult":false,"hosts":["example.com"],"capabilities":["coverDecrypt"]}`)); err != nil || !caps[reflect.TypeFor[CoverDecryptProvider]()] {
 		t.Fatalf("api 2 coverDecrypt capability rejected: err=%v caps=%v", err, caps)
 	}
-	if _, _, err := parseModuleManifest([]byte(`{"id":"demo","name":"Demo","version":"1.0.0","runtime":"js","api":1,"adult":false,"hosts":["example.com"],"capabilities":["coverDecrypt"]}`)); err == nil {
-		t.Fatalf("api 1 coverDecrypt capability should be rejected")
+	if _, caps, err := parseModuleManifest([]byte(`{"id":"demo","name":"Demo","version":"1.0.0","runtime":"js","api":1,"adult":false,"hosts":["example.com"],"capabilities":["coverDecrypt"]}`)); err != nil || !caps[reflect.TypeFor[CoverDecryptProvider]()] {
+		t.Fatalf("api 1 coverDecrypt capability rejected: err=%v caps=%v", err, caps)
 	}
 
 	var single CoverDecryptList
@@ -261,7 +269,9 @@ func TestCoverDecryptCapabilityAndRuleValidation(t *testing.T) {
 }
 
 func TestCoverCacheUsesJSModuleCoverDecryptAndIDFallback(t *testing.T) {
-	png := append([]byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'}, bytes.Repeat([]byte{0x44, 0x55}, 40)...)
+	png := append([]byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n', 0x00, 0x00, 0x00, 0x0d, 'I', 'H', 'D', 'R',
+		0x00, 0x00, 0x00, 0x64, 0x00, 0x00, 0x00, 0x96, 0x08, 0x02, 0x00, 0x00, 0x00, 0xa7, 0xda, 0xba, 0x11},
+		append(bytes.Repeat([]byte{0x44, 0x55}, 40), 0x00, 0x00, 0x00, 0x00, 'I', 'E', 'N', 'D', 0xae, 0x42, 0x60, 0x82)...)
 	xorKey := []byte("cover-test-key")
 	encrypted := append([]byte(nil), png...)
 	for index := range encrypted {
@@ -304,11 +314,13 @@ func TestCoverCacheUsesJSModuleCoverDecryptAndIDFallback(t *testing.T) {
 		t.Fatalf("decoded cover mismatch: got len %d, want len %d", len(got), len(png))
 	}
 
-	if _, err := cache.loadMemory(context.Background(), LibraryDrama{
+	// coverDecrypt 返回 null 时通用探测兜底，加密封面仍应解出。
+	gotNull, err := cache.loadMemory(context.Background(), LibraryDrama{
 		ID:    sourceID + ":43",
 		Cover: server.URL + "/none.jpg",
-	}, true); err == nil {
-		t.Fatalf("expected encrypted cover to fail when coverDecrypt returns null")
+	}, true)
+	if err != nil || !bytes.Equal(gotNull, png) {
+		t.Fatalf("generic probe fallback failed: err=%v", err)
 	}
 }
 

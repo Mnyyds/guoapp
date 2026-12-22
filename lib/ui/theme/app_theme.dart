@@ -178,9 +178,6 @@ abstract final class AppTheme {
     );
   }
 
-  static Color accentColor(Color seed, Brightness brightness) =>
-      _seeded(seed, brightness).primary;
-
   static WidgetStateProperty<Color?> overlay(Color base) =>
       WidgetStateProperty.resolveWith((states) {
         if (states.contains(WidgetState.pressed)) {

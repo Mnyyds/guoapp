@@ -236,4 +236,3 @@ func (engine *nativeEngine) expandModuleArchive(file string) (map[string]any, er
 	}
 	return map[string]any{"files": files, "names": names, "failures": failures}, nil
 }
-

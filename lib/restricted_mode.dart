@@ -5,13 +5,6 @@ import 'package:shared_preferences/shared_preferences.dart';
 /// 模块、动漫和漫画。设置里切换，持久保存。
 final restrictedEnabled = ValueNotifier<bool>(false);
 
-Future<void> loadRestrictedMode() async {
-  try {
-    final prefs = await SharedPreferences.getInstance();
-    restrictedEnabled.value = prefs.getBool('restrictedEnabled') ?? false;
-  } catch (_) {}
-}
-
 Future<void> saveRestrictedEnabled(bool v) async {
   restrictedEnabled.value = v;
   try {

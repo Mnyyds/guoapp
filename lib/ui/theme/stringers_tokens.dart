@@ -16,7 +16,6 @@ abstract final class StringersTokens {
 
   // iOS continuous radii (project override of the card's tight corners)
   static const radiusThumb = 10.0;
-  static const radiusSheet = 28.0;
 
   static Color hairline(Brightness b) =>
       b == Brightness.dark ? darkHairline : lightHairline;

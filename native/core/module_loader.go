@@ -68,21 +68,38 @@ type ModuleManifest struct {
 	Adult             *bool               `json:"adult"`
 	AllowEmptyCatalog bool                `json:"allowEmptyCatalog"`
 
-	Group              string   `json:"group"`
-	GroupName          string   `json:"groupName"`
-	EntryName          string   `json:"entryName"`
-	SkipVIPPrompt      bool     `json:"skipVipPrompt"`
-	Aliases            []string `json:"aliases"`
-	HostSuffixes       []string `json:"hostSuffixes"`
-	BaseURL            string   `json:"baseUrl"`
-	NoHostRotation     bool     `json:"noHostRotation"`
-	KeepDetailEpisodes bool     `json:"keepDetailEpisodes"`
-	ContinuousFeed     bool     `json:"continuousFeed"`
-	BrowserFingerprint bool     `json:"browserFingerprint"`
+	Group              string            `json:"group"`
+	GroupName          string            `json:"groupName"`
+	EntryName          string            `json:"entryName"`
+	SkipVIPPrompt      bool              `json:"skipVipPrompt"`
+	Aliases            []string          `json:"aliases"`
+	HostSuffixes       []string          `json:"hostSuffixes"`
+	BaseURL            string            `json:"baseUrl"`
+	NoHostRotation     bool              `json:"noHostRotation"`
+	KeepDetailEpisodes bool              `json:"keepDetailEpisodes"`
+	ContinuousFeed     bool              `json:"continuousFeed"`
+	BrowserFingerprint bool              `json:"browserFingerprint"`
+	CoverHeaders       map[string]string `json:"coverHeaders,omitempty"`
+	Media              *ModuleMedia      `json:"media,omitempty"`
+	Network            *ModuleNetwork    `json:"network,omitempty"`
 
 	Rankings         []ModuleRanking `json:"rankings"`
 	SearchCategories []Category      `json:"searchCategories"`
 	MediaAuthPaths   []string        `json:"mediaAuthPaths"`
+}
+
+type ModuleMedia struct {
+	ImageDecrypt *ModuleImageDecrypt `json:"imageDecrypt,omitempty"`
+}
+
+type ModuleImageDecrypt struct {
+	Algorithm string `json:"algorithm"`
+	Key       string `json:"key"`
+	IV        string `json:"iv"`
+}
+
+type ModuleNetwork struct {
+	Origins []string `json:"origins,omitempty"`
 }
 
 type jsModule struct {
@@ -207,9 +224,8 @@ func parseModuleManifest(raw []byte) (ModuleManifest, map[reflect.Type]bool, err
 			capabilities[capability] = true
 		}
 	}
-	if capabilities[reflect.TypeFor[CoverDecryptProvider]()] && manifest.API < 2 {
-		return manifest, nil, errors.New("coverDecrypt 能力需要 api 为 2")
-	}
+	// coverDecrypt 同时支持 api 1 与 api 2：旧接口模块的加密封面
+	// 同样需要解密，不能因为接口版本低就整条拒绝。
 	if capabilities[reflect.TypeFor[MediaAuthorizer]()] != (len(manifest.MediaAuthPaths) > 0) {
 		return manifest, nil, errors.New("媒体鉴权能力与 mediaAuthPaths 须同时声明")
 	}
@@ -217,6 +233,9 @@ func parseModuleManifest(raw []byte) (ModuleManifest, map[reflect.Type]bool, err
 		if !strings.HasPrefix(path, "/") {
 			return manifest, nil, errors.New("mediaAuthPaths 的每一项须以 / 开头")
 		}
+	}
+	if err := validateCoverHeaders(manifest.CoverHeaders); err != nil {
+		return manifest, nil, err
 	}
 	rankings := map[string]bool{}
 	for _, ranking := range manifest.Rankings {
@@ -282,13 +301,13 @@ func prepareCoverDecrypt(decrypt *CoverDecrypt) error {
 	}
 	switch decrypt.Type {
 	case "aes-cbc":
-		key, err := hex.DecodeString(decrypt.Key)
-		if err != nil || (len(key) != 16 && len(key) != 24 && len(key) != 32) {
-			return errors.New("coverDecrypt.key 须为 16、24 或 32 字节的十六进制字符串")
+		key, ok := decodeCoverAESKey(decrypt.Key)
+		if !ok {
+			return errors.New("coverDecrypt.key 须为 16、24 或 32 字节的明文或十六进制字符串")
 		}
-		iv, err := hex.DecodeString(decrypt.IV)
-		if err != nil || len(iv) != aes.BlockSize {
-			return errors.New("coverDecrypt.iv 须为 16 字节的十六进制字符串")
+		iv, ok := decodeCoverAESIV(decrypt.IV)
+		if !ok {
+			return errors.New("coverDecrypt.iv 须为 16 字节的明文或十六进制字符串")
 		}
 		if decrypt.Padding != "" && decrypt.Padding != "pkcs7" && decrypt.Padding != "none" {
 			return fmt.Errorf("coverDecrypt.padding 只支持 pkcs7 或 none，不支持 %q", decrypt.Padding)
@@ -305,9 +324,9 @@ func prepareCoverDecrypt(decrypt *CoverDecrypt) error {
 		decrypt.ivBytes = iv
 		return nil
 	case "aes-ecb":
-		key, err := hex.DecodeString(decrypt.Key)
-		if err != nil || (len(key) != 16 && len(key) != 24 && len(key) != 32) {
-			return errors.New("coverDecrypt.key 须为 16、24 或 32 字节的十六进制字符串")
+		key, ok := decodeCoverAESKey(decrypt.Key)
+		if !ok {
+			return errors.New("coverDecrypt.key 须为 16、24 或 32 字节的明文或十六进制字符串")
 		}
 		if decrypt.IV != "" {
 			return errors.New("coverDecrypt 为 aes-ecb 时不能声明 iv")
@@ -327,9 +346,12 @@ func prepareCoverDecrypt(decrypt *CoverDecrypt) error {
 		decrypt.ivBytes = nil
 		return nil
 	case "xor":
-		key, err := hex.DecodeString(decrypt.Key)
-		if err != nil || len(key) == 0 || len(key) > coverDecryptMaxXORKeyLen {
-			return fmt.Errorf("coverDecrypt.key 须为 1 到 %d 字节的十六进制字符串", coverDecryptMaxXORKeyLen)
+		// key 既接受十六进制编码，也接受明文字符串：不少模块直接把
+		// 站点 imgKey 明文返回，只认 hex 会把整条解密规则拒绝、
+		// 封面永远显示不了。明文恰好像 hex 时两种解释都试。
+		key, alt, ok := decodeCoverXORKey(decrypt.Key)
+		if !ok {
+			return fmt.Errorf("coverDecrypt.key 须为 1 到 %d 字节的明文或十六进制字符串", coverDecryptMaxXORKeyLen)
 		}
 		if decrypt.IV != "" {
 			return errors.New("coverDecrypt 为 xor 时不能声明 iv")
@@ -339,12 +361,16 @@ func prepareCoverDecrypt(decrypt *CoverDecrypt) error {
 		}
 		decrypt.block = nil
 		decrypt.keyBytes = key
+		decrypt.altKeyBytes = alt
 		decrypt.ivBytes = nil
 		return nil
 	case "text-xor":
-		key, err := hex.DecodeString(decrypt.Key)
-		if err != nil || len(key) != 1 {
-			return errors.New("coverDecrypt 为 text-xor 时 key 须为 1 字节的十六进制字符串")
+		key, alt, ok := decodeCoverXORKey(decrypt.Key)
+		if !ok || (len(key) != 1 && len(alt) != 1) {
+			return errors.New("coverDecrypt 为 text-xor 时 key 须为 1 字节明文或十六进制字符串")
+		}
+		if len(key) != 1 {
+			key, alt = alt, nil
 		}
 		if decrypt.IV != "" {
 			return errors.New("coverDecrypt 为 text-xor 时不能声明 iv")
@@ -354,11 +380,96 @@ func prepareCoverDecrypt(decrypt *CoverDecrypt) error {
 		}
 		decrypt.block = nil
 		decrypt.keyBytes = key
+		decrypt.altKeyBytes = alt
 		decrypt.ivBytes = nil
 		return nil
 	default:
 		return fmt.Errorf("coverDecrypt 只支持 aes-cbc、aes-ecb、xor 或 text-xor，不支持 %q", decrypt.Type)
 	}
+}
+
+// decodeCoverXORKey accepts a hex-encoded key or a plaintext key string.
+// When the plaintext itself looks like hex, both interpretations are
+// returned (primary = hex decoding, alt = raw bytes) and the decoder
+// tries each, so neither module convention breaks.
+func decodeCoverXORKey(raw string) (primary, alt []byte, ok bool) {
+	if raw == "" || len(raw) > coverDecryptMaxXORKeyLen*2 {
+		return nil, nil, false
+	}
+	if decoded, err := hex.DecodeString(raw); err == nil && len(decoded) > 0 && len(decoded) <= coverDecryptMaxXORKeyLen {
+		if len(raw) <= coverDecryptMaxXORKeyLen && raw != string(decoded) {
+			alt = []byte(raw)
+		}
+		return decoded, alt, true
+	}
+	if len(raw) <= coverDecryptMaxXORKeyLen {
+		return []byte(raw), nil, true
+	}
+	return nil, nil, false
+}
+
+func decodeCoverAESKey(raw string) ([]byte, bool) {
+	if decoded, err := hex.DecodeString(raw); err == nil &&
+		(len(decoded) == 16 || len(decoded) == 24 || len(decoded) == 32) {
+		return decoded, true
+	}
+	if len(raw) == 16 || len(raw) == 24 || len(raw) == 32 {
+		return []byte(raw), true
+	}
+	return nil, false
+}
+
+func decodeCoverAESIV(raw string) ([]byte, bool) {
+	if decoded, err := hex.DecodeString(raw); err == nil && len(decoded) == aes.BlockSize {
+		return decoded, true
+	}
+	if len(raw) == aes.BlockSize {
+		return []byte(raw), true
+	}
+	return nil, false
+}
+
+// coverHeadersWithReferer 合并 manifest 声明的封面请求头与 HGhubX
+// 源站 Referer（已显式声明 Referer 时以显式为准）。
+func (manifest ModuleManifest) coverHeadersWithReferer() map[string]string {
+	referer := manifest.manifestCoverReferer()
+	if referer == "" {
+		return manifest.CoverHeaders
+	}
+	for name := range manifest.CoverHeaders {
+		if strings.EqualFold(name, "Referer") {
+			return manifest.CoverHeaders
+		}
+	}
+	merged := make(map[string]string, len(manifest.CoverHeaders)+1)
+	for name, value := range manifest.CoverHeaders {
+		merged[name] = value
+	}
+	merged["Referer"] = referer
+	return merged
+}
+
+// validateCoverHeaders checks module-declared cover request headers
+// (manifest coverHeaders): a small allowlist of header names a module may
+// set for its image CDN (Referer/User-Agent/Cookie/Accept-Language/Origin),
+// with bounded values and no control characters.
+func validateCoverHeaders(headers map[string]string) error {
+	if len(headers) > 8 {
+		return errors.New("coverHeaders 最多声明 8 个请求头")
+	}
+	allowed := map[string]bool{
+		"referer": true, "user-agent": true, "cookie": true,
+		"accept-language": true, "origin": true, "accept": true,
+	}
+	for name, value := range headers {
+		if !allowed[strings.ToLower(strings.TrimSpace(name))] {
+			return fmt.Errorf("coverHeaders 不支持请求头 %q", name)
+		}
+		if len(value) > 2048 || strings.ContainsAny(value, "\r\n\x00") {
+			return fmt.Errorf("coverHeaders 请求头 %q 的值无效", name)
+		}
+	}
+	return nil
 }
 
 func validateCoverDecryptRules(rules []CoverDecrypt) error {
@@ -423,11 +534,9 @@ func (module *jsModule) descriptor() SourceDescriptor {
 		KeepDetailEpisodes: module.manifest.KeepDetailEpisodes,
 		ContinuousFeed:     module.manifest.ContinuousFeed,
 		BrowserFingerprint: module.manifest.BrowserFingerprint,
+		CoverHeaders:       module.manifest.coverHeadersWithReferer(),
+		CoverDecrypt:       module.manifest.manifestImageDecryptRule(),
 	}
-}
-
-func (module *jsModule) allowsHost(host string) bool {
-	return module.allowsStaticHost(host) || module.allowsDynamicHost(host)
 }
 
 func (d *Downloader) loadModules() {

@@ -21,7 +21,7 @@ class _CoverRepository extends FakeRepository {
 String _id(int index) => 'hongguo:$index';
 
 void main() {
-  testWidgets('first cover starts at once, burst waits briefly, six at a time', (
+  testWidgets('first cover starts at once, burst waits briefly, four at a time', (
     tester,
   ) async {
     final repository = _CoverRepository();
@@ -37,13 +37,13 @@ void main() {
     requests[7]!.cancel();
     await tester.pump(const Duration(milliseconds: 60));
     expect(repository.started, [
-      for (var index = 0; index < 6; index++) _id(index),
+      for (var index = 0; index < 4; index++) _id(index),
     ]);
 
     requests[8] = request(8);
     requests[9] = request(9);
     await tester.pump(const Duration(milliseconds: 160));
-    expect(repository.started, hasLength(6));
+    expect(repository.started, hasLength(4));
 
     repository.pending[_id(0)]!.complete(
       const CoverAsset.file('/covers/0.jpg'),
@@ -62,7 +62,7 @@ void main() {
       const CoverAsset.file('/covers/2.jpg'),
     );
     await tester.pump();
-    expect(repository.started, hasLength(8));
+    expect(repository.started, hasLength(7));
     expect(repository.started, isNot(contains(_id(7))));
     expect(repository.started, isNot(contains(_id(8))));
 

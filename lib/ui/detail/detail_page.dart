@@ -213,13 +213,14 @@ class _DetailPageState extends State<DetailPage>
   bool _onDetailScroll(ScrollNotification n) {
     if (n.metrics.axis != Axis.vertical) return false;
     if (n.metrics.pixels <= 0) {
-      _topHidden.value = 0;
+      // 同值不赋值：AnimationController.value 无条件通知，
+      // 已隐藏/已显示时每帧赋值会让顶栏 AnimatedBuilder
+      // 跟着滚动逐帧重建。
+      if (_topHidden.value != 0) _topHidden.value = 0;
     } else if (n is ScrollUpdateNotification && n.scrollDelta != null) {
       _topHidden.stop();
-      _topHidden.value = (_topHidden.value + n.scrollDelta! / 56).clamp(
-        0.0,
-        1.0,
-      );
+      final next = (_topHidden.value + n.scrollDelta! / 56).clamp(0.0, 1.0);
+      if (next != _topHidden.value) _topHidden.value = next;
     } else if (n is ScrollEndNotification) {
       _topHidden.animateTo(
         _topHidden.value > .5 ? 1 : 0,

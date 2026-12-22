@@ -7,35 +7,6 @@ import (
 	"time"
 )
 
-func (engine *nativeEngine) nativeNeedsExtraMetadata(drama LibraryDrama) bool {
-	if p, ok := engine.downloader.provider(drama.Source); ok {
-		enricher, ok := providerAs[MetadataEnricher](p)
-		return ok && enricher.NeedsExtraMetadata(drama)
-	}
-	return false
-}
-
-func (engine *nativeEngine) nativeExtraMetadata(ctx context.Context, drama LibraryDrama) (LibraryDrama, error) {
-	source, id, valid := SplitProviderDramaID(drama.ID)
-	if !valid {
-		return drama, errors.New("剧集信息无效")
-	}
-	if !engine.nativeNeedsExtraMetadata(drama) {
-		return drama, nil
-	}
-	ctx, cancel := context.WithTimeout(context.WithValue(ctx, BackgroundCatalogKey{}, true), 15*time.Second)
-	defer cancel()
-	p, ok := engine.downloader.provider(source)
-	if !ok {
-		return drama, errors.New("请选择有效站源")
-	}
-	enricher, ok := providerAs[MetadataEnricher](p)
-	if !ok {
-		return drama, nil
-	}
-	return enricher.ExtraMetadata(ctx, drama, id)
-}
-
 func (engine *nativeEngine) clearFollowCache(drama LibraryDrama, season bool) {
 	source, sourceID, valid := SplitProviderDramaID(drama.ID)
 	if !valid {

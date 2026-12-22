@@ -394,6 +394,12 @@ class PlaybackSession extends ChangeNotifier {
   int _standbyIntroSeconds = 0;
   bool _standbyOpen = false;
   DateTime _standbyAt = DateTime(2000);
+  // 上一集播放计划留用：上下滑切回上一集时地址/预取缓存还在，
+  // 不重新解析。只留一集、8 分钟过期，防凭证失效。
+  PlaybackPlan? _recentPlan;
+  int _recentIndex = -1;
+  int _recentQuality = -1;
+  DateTime _recentAt = DateTime(2000);
   PlaybackPlan? _queuedPlan;
   int _queuedIndex = -1;
   int _queuedIntroSeconds = 0;
@@ -1000,9 +1006,13 @@ class PlaybackSession extends ChangeNotifier {
           DateTime.now().difference(_standbyAt) > const Duration(minutes: 8)) {
         _dropStandby();
       }
+      // 不再等到片尾 45 秒才准备：开播后缓冲达标就把下一集
+      // 预开到 standby，用户随时上下滑都能无缝切。
       if (_standbyIndex >= 0 ||
-          duration <= 0 ||
-          effectiveEnd - position > 45000 ||
+          position < 800 ||
+          !state.playing ||
+          state.buffering ||
+          !_playIntent ||
           (local ? !localReady : !bufferReady)) {
         return;
       }
@@ -1019,19 +1029,15 @@ class PlaybackSession extends ChangeNotifier {
           DateTime.now().difference(_queuedAt) > const Duration(minutes: 8)) {
         _dropQueuedNext();
       }
-      final canPrepare = player.platform is IOSMpvQueuePlayer
-          ? state.playing &&
-                !state.buffering &&
-                _playIntent &&
-                position >= 2000 &&
-                (local || bufferReady)
-          : local
-          ? localReady
-          : bufferReady;
-      if (_queuedIndex >= 0 ||
-          duration <= 0 ||
-          effectiveEnd - position > 45000 ||
-          !canPrepare) {
+      // 同 standby：开播即入队下一集，不等片尾。ExoPlayer/mpv
+      // 队列会提前缓冲下一集，手动切集直接出画面。
+      final canPrepare =
+          state.playing &&
+          !state.buffering &&
+          _playIntent &&
+          position >= 800 &&
+          (local || bufferReady);
+      if (_queuedIndex >= 0 || !canPrepare) {
         _tracePreload(_queuedIndex >= 0 ? 'queued' : 'wait');
         return;
       }
@@ -1040,12 +1046,9 @@ class PlaybackSession extends ChangeNotifier {
         _preloader.pause();
         return;
       }
-      // 短剧一集短，预加载再提前：播满 1 秒、到五分之一或只剩
-      // 90 秒就准备下一集，但当前缓冲须先达标（见 bufferReady）。
-      if (duration <= 0 ||
-          position < 1000 ||
-          (position < effectiveEnd ~/ 5 && effectiveEnd - position > 90000) ||
-          (!local && !bufferReady)) {
+      // 无 standby/队列时也开播即解析+预取下一集地址，切集
+      // 不再现场解析。当前缓冲须先达标（见 bufferReady）。
+      if (position < 800 || (!local && !bufferReady)) {
         return;
       }
     }
@@ -1490,13 +1493,15 @@ class PlaybackSession extends ChangeNotifier {
     }
     _dropStandby();
     _dropQueuedNext();
+    final previousIndex = _index;
     final warmed = recovery == null
         ? _preloader.take(
-            detail.drama,
-            detail.episodes[index],
-            quality: _quality,
-            online: _online,
-          )
+                detail.drama,
+                detail.episodes[index],
+                quality: _quality,
+                online: _online,
+              ) ??
+              (position == 0 && !_online ? _takeRecent(index) : null)
         : null;
     _preloader.clear();
     final ticket = ++_generation;
@@ -1540,6 +1545,11 @@ class PlaybackSession extends ChangeNotifier {
         _plan = null;
         if (recovery == PlaybackRecoveryAction.alternative) {
           retained = previous;
+        } else if (previous != null &&
+            recovery == null &&
+            previousIndex != index) {
+          // 切集不释放上一集计划，留用切回时直接播。
+          _stashRecent(previous, previousIndex);
         } else if (previous != null) {
           unawaited(_release(previous.session));
         }
@@ -1675,7 +1685,7 @@ class PlaybackSession extends ChangeNotifier {
     _acceptErrors = true;
     _applyIntroNotice(introSeconds);
     final stopping = previous.stop().catchError((Object _) {});
-    if (previousPlan != null) unawaited(_release(previousPlan.session));
+    _stashRecent(previousPlan, index - 1);
     danmaku.setPlan(plan);
     _notify();
     _syncDanmaku();
@@ -1689,6 +1699,34 @@ class PlaybackSession extends ChangeNotifier {
     } catch (_) {
       if (_current(ticket)) _queueRecovery('open_exception');
     }
+  }
+
+  void _stashRecent(PlaybackPlan? plan, int index) {
+    if (plan == null || index < 0) return;
+    final old = _recentPlan;
+    if (old != null && !identical(old, plan)) {
+      unawaited(_release(old.session));
+    }
+    _recentPlan = plan;
+    _recentIndex = index;
+    _recentQuality = _quality;
+    _recentAt = DateTime.now();
+  }
+
+  PlaybackPlan? _takeRecent(int index) {
+    final plan = _recentPlan;
+    if (plan == null) return null;
+    final fresh =
+        _recentIndex == index &&
+        _recentQuality == _quality &&
+        DateTime.now().difference(_recentAt) < const Duration(minutes: 8);
+    _recentPlan = null;
+    _recentIndex = -1;
+    if (!fresh) {
+      unawaited(_release(plan.session));
+      return null;
+    }
+    return plan;
   }
 
   void _prime() {
@@ -1800,6 +1838,7 @@ class PlaybackSession extends ChangeNotifier {
     final introSeconds = _queuedIntroSeconds;
     _queueRetryAt = DateTime(2000);
     final previousPlan = _plan;
+    final previousIndex = _index;
     if (auto) {
       unawaited(saveProgress());
     }
@@ -1834,7 +1873,7 @@ class PlaybackSession extends ChangeNotifier {
       _queuedPreviousDuration = player.state.duration;
     }
     _applyIntroNotice(introSeconds, deferGuard: true);
-    if (previousPlan != null) unawaited(_release(previousPlan.session));
+    _stashRecent(previousPlan, previousIndex);
     danmaku.setPlan(plan);
     _notify();
     _syncDanmaku();
@@ -2682,6 +2721,8 @@ class PlaybackSession extends ChangeNotifier {
     if (standbyPlan != null) unawaited(_release(standbyPlan.session));
     final queuedPlan = _queuedPlan;
     if (queuedPlan != null) unawaited(_release(queuedPlan.session));
+    final recentPlan = _recentPlan;
+    if (recentPlan != null) unawaited(_release(recentPlan.session));
     final standby = _standby;
     unawaited(_loader.close().catchError((Object _) {}));
     try {

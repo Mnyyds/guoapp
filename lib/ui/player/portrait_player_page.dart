@@ -16,6 +16,7 @@ import '../downloads/download_actions.dart';
 import '../theme/app_theme.dart';
 import '../theme/motion.dart';
 import '../widgets/contained_slider.dart';
+import '../widgets/cover_image.dart';
 import '../widgets/follow_button.dart';
 import 'danmaku_overlay.dart';
 import 'episode_grid.dart';
@@ -604,6 +605,15 @@ class _PortraitPlayerPageState extends State<PortraitPlayerPage>
       child: Stack(
         fit: StackFit.expand,
         children: [
+          // 切集加载时封面垫底，不再纯黑屏转圈。
+          if (waiting)
+            CoverImage(
+              drama: session.detail.drama,
+              repository: session.repository,
+              placeholder: const ColoredBox(color: Colors.black),
+              retryable: false,
+            ),
+          if (waiting) const ColoredBox(color: Colors.black38),
           if (!waiting)
             RepaintBoundary(
               child: _zoom == 1 && !_pinching && !_snapping

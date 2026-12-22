@@ -2,7 +2,6 @@ import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 
 import '../../theme/motion.dart';
 import '../../theme/stringers_tokens.dart';
@@ -16,10 +15,6 @@ import '../../theme/stringers_tokens.dart';
 abstract final class StringersSprings {
   /// shared-element-card-expand PRESS 0.22/0.80.
   static const press = IOSSpringCurve(0.22, 0.80, seconds: 0.34);
-
-  /// multi-detent-spring-sheet: SNAP 0.42/0.84, DROP 0.44/0.86, PRESS 0.34/0.82.
-  static const sheetSnap = IOSSpringCurve(0.42, 0.84, seconds: 0.62);
-  static const sheetDrop = IOSSpringCurve(0.44, 0.86, seconds: 0.65);
 
   /// contextual-quick-action-popover pop 0.36/0.80.
   static const pop = IOSSpringCurve(0.36, 0.80, seconds: 0.52);
@@ -103,23 +98,45 @@ class GlareSweep extends StatefulWidget {
 
 class _GlareSweepState extends State<GlareSweep>
     with SingleTickerProviderStateMixin {
+  // 只在扫光窗口（约 1.44s）跑动画，静默期用 Timer 等待，
+  // 不常驻占用 120Hz 帧调度；视觉周期仍约 3.6s。
   late final _controller = AnimationController(
     vsync: this,
-    duration: const Duration(milliseconds: 3600),
+    duration: const Duration(milliseconds: 1440),
   );
+  Timer? _timer;
+  bool _running = false;
+
+  void _schedule() {
+    if (_running || !mounted || _reduced(context)) return;
+    _running = true;
+    _timer = Timer(const Duration(milliseconds: 1260), () {
+      if (!mounted || _reduced(context)) {
+        _running = false;
+        return;
+      }
+      _controller.forward(from: 0).whenComplete(() {
+        _running = false;
+        _timer = Timer(const Duration(milliseconds: 900), _schedule);
+      });
+    });
+  }
 
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
     if (_reduced(context)) {
+      _timer?.cancel();
       _controller.stop();
-    } else if (!_controller.isAnimating) {
-      _controller.repeat();
+      _running = false;
+    } else {
+      _schedule();
     }
   }
 
   @override
   void dispose() {
+    _timer?.cancel();
     _controller.dispose();
     super.dispose();
   }
@@ -159,7 +176,7 @@ class _GlarePainter extends CustomPainter {
   @override
   void paint(Canvas canvas, Size size) {
     // Sweep occupies the middle of the loop, rest is quiet.
-    final t = ((phase - 0.35) / 0.4).clamp(0.0, 1.0);
+    final t = phase.clamp(0.0, 1.0);
     if (t <= 0 || t >= 1) return;
     final x = -size.width * 0.4 + t * size.width * 1.8;
     final rect = Rect.fromLTWH(x, 0, size.width * 0.45, size.height);
@@ -205,6 +222,10 @@ class _PosterEntranceState extends State<PosterEntrance>
     duration: const Duration(milliseconds: 1100),
   );
   Timer? _timer;
+  late final _animation = CurvedAnimation(
+    parent: _controller,
+    curve: StringersSprings.posterIn,
+  );
 
   @override
   void initState() {
@@ -217,6 +238,7 @@ class _PosterEntranceState extends State<PosterEntrance>
   @override
   void dispose() {
     _timer?.cancel();
+    _animation.dispose();
     _controller.dispose();
     super.dispose();
   }
@@ -224,10 +246,7 @@ class _PosterEntranceState extends State<PosterEntrance>
   @override
   Widget build(BuildContext context) {
     if (_reduced(context)) return widget.child;
-    final animation = CurvedAnimation(
-      parent: _controller,
-      curve: StringersSprings.posterIn,
-    );
+    final animation = _animation;
     return AnimatedBuilder(
       animation: animation,
       builder: (context, child) {
@@ -473,239 +492,4 @@ class _PulsePainter extends CustomPainter {
   @override
   bool shouldRepaint(_PulsePainter old) =>
       old.phase != phase || old.refreshing != refreshing || old.dark != dark;
-}
-
-/// contextual-quick-action-popover: long-press lifts the card and a charcoal
-/// capsule pops above it with staggered spring actions
-/// (pop 0.36/0.80, stagger 70ms + 50ms per action, from the source).
-class QuickAction {
-  const QuickAction({
-    required this.icon,
-    required this.label,
-    required this.onPressed,
-  });
-
-  final IconData icon;
-  final String label;
-  final VoidCallback onPressed;
-}
-
-Future<void> showQuickActions(
-  BuildContext context, {
-  required List<QuickAction> actions,
-}) async {
-  if (actions.isEmpty) return;
-  HapticFeedback.mediumImpact();
-  final box = context.findRenderObject() as RenderBox?;
-  final overlay = Overlay.of(context).context.findRenderObject() as RenderBox?;
-  if (box == null || overlay == null || !box.hasSize) return;
-  final anchor = box.localToGlobal(Offset.zero, ancestor: overlay) & box.size;
-  await showGeneralDialog<void>(
-    context: context,
-    barrierDismissible: true,
-    barrierLabel: 'quick-actions',
-    barrierColor: Colors.black.withValues(alpha: 0.18),
-    transitionDuration: const Duration(milliseconds: 520),
-    pageBuilder: (context, animation, secondary) =>
-        _QuickActionOverlay(anchor: anchor, actions: actions),
-    transitionBuilder: (context, animation, secondary, child) => child,
-  );
-}
-
-class _QuickActionOverlay extends StatelessWidget {
-  const _QuickActionOverlay({required this.anchor, required this.actions});
-
-  final Rect anchor;
-  final List<QuickAction> actions;
-
-  @override
-  Widget build(BuildContext context) {
-    final screen = MediaQuery.sizeOf(context);
-    final width = math.min(screen.width - 32, actions.length * 76.0 + 16);
-    final left = (anchor.center.dx - width / 2).clamp(
-      16.0,
-      screen.width - width - 16,
-    );
-    final above = anchor.top > 150;
-    final top = above ? anchor.top - 96 : anchor.bottom + 12;
-    return SizedBox.expand(
-      child: Stack(
-        children: [
-          Positioned(
-            left: left,
-            top: top,
-            width: width,
-            child: Material(
-              color: Colors.transparent,
-              child: TweenAnimationBuilder<double>(
-                tween: Tween(begin: 0, end: 1),
-                duration: Motion.reduced(context)
-                    ? Duration.zero
-                    : const Duration(milliseconds: 520),
-                curve: StringersSprings.pop,
-                builder: (context, v, child) => Opacity(
-                  opacity: v.clamp(0.0, 1.0),
-                  child: Transform.translate(
-                    offset: Offset(0, 10 * (1 - v)),
-                    child: Transform.scale(
-                      scale: 0.92 + 0.08 * v,
-                      alignment: above
-                          ? Alignment.bottomCenter
-                          : Alignment.topCenter,
-                      child: child,
-                    ),
-                  ),
-                ),
-                child: DecoratedBox(
-                  decoration: BoxDecoration(
-                    color: const Color(0xF21D2025),
-                    borderRadius: BorderRadius.circular(20),
-                    boxShadow: const [
-                      BoxShadow(
-                        color: Color(0x33000000),
-                        blurRadius: 24,
-                        offset: Offset(0, 10),
-                      ),
-                    ],
-                  ),
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 8,
-                      vertical: 10,
-                    ),
-                    child: Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-                      children: [
-                        for (final (index, action) in actions.indexed)
-                          _StaggeredAction(action: action, index: index),
-                      ],
-                    ),
-                  ),
-                ),
-              ),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-class _StaggeredAction extends StatelessWidget {
-  const _StaggeredAction({required this.action, required this.index});
-
-  final QuickAction action;
-  final int index;
-
-  @override
-  Widget build(BuildContext context) {
-    return TweenAnimationBuilder<double>(
-      tween: Tween(begin: 0, end: 1),
-      duration: Motion.reduced(context)
-          ? Duration.zero
-          : Duration(milliseconds: 520 + index * 50),
-      curve: Interval(
-        (70 + index * 50) / (520 + index * 50),
-        1,
-        curve: StringersSprings.pop,
-      ),
-      builder: (context, v, child) => Opacity(
-        opacity: v.clamp(0.0, 1.0),
-        child: Transform.translate(
-          offset: Offset(0, 8 * (1 - v)),
-          child: Transform.scale(scale: 0.8 + 0.2 * v, child: child),
-        ),
-      ),
-      child: InkWell(
-        borderRadius: BorderRadius.circular(14),
-        onTap: () {
-          Navigator.of(context).pop();
-          action.onPressed();
-        },
-        child: SizedBox(
-          width: 68,
-          height: 62,
-          child: Column(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              Icon(action.icon, color: Colors.white, size: 22),
-              const SizedBox(height: 5),
-              Text(
-                action.label,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: const TextStyle(
-                  color: Colors.white,
-                  fontSize: 12,
-                  fontWeight: FontWeight.w500,
-                ),
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-/// multi-detent-spring-sheet: bottom sheet snapping between detents with
-/// the source springs (SNAP 0.42/0.84). Grabber bends visually via the
-/// standard iOS handle; scrim follows the sheet.
-Future<T?> showDetentSheet<T>(
-  BuildContext context, {
-  required Widget Function(BuildContext, ScrollController) builder,
-  List<double> detents = const [0.42, 0.68, 0.94],
-}) {
-  final reduced = Motion.reduced(context);
-  return showModalBottomSheet<T>(
-    context: context,
-    useRootNavigator: true,
-    isScrollControlled: true,
-    // 只留自定义 grabber，关主题手柄防双横杠。
-    showDragHandle: false,
-    useSafeArea: true,
-    backgroundColor: Colors.transparent,
-    barrierColor: Colors.black.withValues(alpha: 0.32),
-    sheetAnimationStyle: reduced
-        ? AnimationStyle.noAnimation
-        : const AnimationStyle(
-            duration: Duration(milliseconds: 420),
-            reverseDuration: Duration(milliseconds: 340),
-            curve: ClampedCurve(StringersSprings.sheetSnap),
-            reverseCurve: ClampedCurve(StringersSprings.sheetDrop),
-          ),
-    builder: (context) {
-      final colors = Theme.of(context).colorScheme;
-      return DraggableScrollableSheet(
-        initialChildSize: detents[1],
-        minChildSize: detents.first,
-        maxChildSize: detents.last,
-        snap: true,
-        snapSizes: detents,
-        expand: false,
-        builder: (context, controller) => DecoratedBox(
-          decoration: BoxDecoration(
-            color: colors.surfaceContainerLow,
-            borderRadius: const BorderRadius.vertical(
-              top: Radius.circular(StringersTokens.radiusSheet),
-            ),
-          ),
-          child: Column(
-            children: [
-              const SizedBox(height: 10),
-              Container(
-                width: 38,
-                height: 5,
-                decoration: BoxDecoration(
-                  color: colors.onSurfaceVariant.withValues(alpha: 0.35),
-                  borderRadius: BorderRadius.circular(999),
-                ),
-              ),
-              Expanded(child: builder(context, controller)),
-            ],
-          ),
-        ),
-      );
-    },
-  );
 }

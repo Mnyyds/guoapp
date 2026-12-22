@@ -30,6 +30,7 @@ import '../theme/app_theme.dart';
 import '../theme/motion.dart' show TransitionFreeze;
 import '../widgets/contained_slider.dart';
 import '../../playback_preloader.dart' show preloadBufferReady;
+import '../../scroll_activity.dart';
 import '../../playback_session.dart' show videoDisplaySize;
 import '../../vpn/subscription_manager.dart';
 import '../widgets/page_header.dart';
@@ -185,12 +186,48 @@ String _normalizeCoverUrl(String raw) {
   return u;
 }
 
+/// 漫画封面 CDN 镜像域名：同一路径在各镜像都能取到。
+/// 原域名直连不通（被墙/被限速）时逐个换镜像，哪个通记住哪个，
+/// 下次封面直接走通的那个，不依赖开代理。
+const _mangaCoverHosts = [
+  // 阅读图同款图片域名（直连可达性最好，排最前）。
+  'cdn-msp3.jmdanjonproxy.vip',
+  'cdn-msp2.18comic.ink',
+  'cdn-msp.18comic.ink',
+  'cdn-msp2.18comic.vip',
+  'cdn-msp.18comic.vip',
+  'cdn-msp2.jmcomic.me',
+  'cdn-msp.jmcomic.me',
+  'cdn-msp.jmcomic1.me',
+  'cdn-msp3.18comic.ink',
+];
+
+/// 已学到的能直连的封面域名（内存版，进程内生效）。
+String? _learnedMangaCoverHost;
+
 /// 按漫画 id 拼的备用封面地址（原地址过期/被防盗链挡时用）。
 List<String> _fallbackCovers(String id) => [
-  'https://cdn-msp.18comic.ink/media/albums/${id}_3x4.jpg',
-  'https://cdn-msp.jmcomic.me/media/albums/${id}_3x4.jpg',
+  for (final host in _mangaCoverHosts)
+    'https://$host/media/albums/${id}_3x4.jpg',
   'https://cdn-msp.18comic.ink/media/albums/$id.jpg',
 ];
+
+/// 封面候选地址：原地址优先（已学域名排最前），失败后同路径
+/// 换其他镜像域名逐个试。只对已知封面 CDN 域名做轮换。
+List<String> _mangaCoverCandidates(String url) {
+  final uri = Uri.tryParse(url);
+  if (uri == null || !_mangaCoverHosts.contains(uri.host)) return [url];
+  final hosts = <String>[
+    ?_learnedMangaCoverHost,
+    uri.host,
+    ..._mangaCoverHosts,
+  ];
+  final seen = <String>{};
+  return [
+    for (final host in hosts)
+      if (seen.add(host)) uri.replace(host: host).toString(),
+  ];
+}
 
 /// 漫画封面缓存键：去掉查询串/片段（签名参数每次抓取可能变，
 /// 带参数做键会次次未命中、封面加载过还要再加载）。
@@ -698,6 +735,60 @@ File? _mangaCoverFileSync(String rawUrl) {
   return null;
 }
 
+/// 封面镜像竞速：候选域名并行请求，先拿到真图片先用。
+Future<(Uint8List, String?)?> _raceMangaCover(
+  String url,
+  HttpClient client,
+) async {
+  final all = _mangaCoverCandidates(url);
+  // 分波竞速：先已学/原域名等前 4 个，全失败再试其余，
+  // 避免每张卡 9 路并行抢带宽拖卡滚动。
+  for (var wave = 0; wave < all.length; wave += 4) {
+    final candidates = all.skip(wave).take(4).toList();
+    final got = await _raceMangaCoverWave(candidates, client);
+    if (got != null) return got;
+  }
+  return null;
+}
+
+Future<(Uint8List, String?)?> _raceMangaCoverWave(
+  List<String> candidates,
+  HttpClient client,
+) async {
+  final completer = Completer<(Uint8List, String?)?>();
+  var remaining = candidates.length;
+  for (final candidate in candidates) {
+    unawaited(() async {
+      try {
+        final req = await client.getUrl(Uri.parse(candidate));
+        req.headers.set(HttpHeaders.refererHeader, 'https://18comic.ink/');
+        req.headers.set(HttpHeaders.acceptHeader, 'image/*');
+        req.headers.set(HttpHeaders.acceptLanguageHeader, 'zh-CN,zh;q=0.9');
+        req.headers.set(HttpHeaders.userAgentHeader, _jmUa);
+        final resp = await req.close().timeout(const Duration(seconds: 6));
+        if (resp.statusCode != 200) {
+          await resp.drain<void>().catchError((_) {});
+          throw StateError('HTTP ${resp.statusCode}');
+        }
+        final bytes = await resp
+            .fold<BytesBuilder>(BytesBuilder(), (b, chunk) => b..add(chunk))
+            .then((b) => b.takeBytes())
+            .timeout(const Duration(seconds: 6));
+        if (!_looksLikeImage(bytes)) throw StateError('not image');
+        if (!completer.isCompleted) {
+          completer.complete((bytes, Uri.tryParse(candidate)?.host));
+        }
+      } catch (_) {
+        if (--remaining == 0 && !completer.isCompleted) {
+          completer.complete(null);
+        }
+      }
+    }());
+  }
+  if (candidates.isEmpty) return null;
+  return completer.future;
+}
+
 Future<Uint8List?> _loadCoverBytes(String rawUrl, {bool remember = true}) {
   final url = _normalizeCoverUrl(rawUrl);
   final key = _mangaCoverKey(rawUrl);
@@ -721,37 +812,43 @@ Future<Uint8List?> _loadCoverBytes(String rawUrl, {bool remember = true}) {
         // 旧版把验证页 HTML 当图片存进了磁盘缓存，删掉重新下。
         unawaited(onDisk.delete().catchError((_) => onDisk));
       }
-      // 失败重试两次（第二次不带 Referer，绕开防盗链误挡）。
-      for (var attempt = 0; attempt < 3; attempt++) {
+      // 封面竞速：镜像域名并行试、哪个先回用哪个（此前串行
+      // 逐个试，一个死域名等 8 秒、8 个最长拖 64 秒，整页
+      // 封面看着全不加载）。带与列表接口一致的 UA/语言头。
+      final got = await _raceMangaCover(url, _mangaClient);
+      if (got != null) {
+        final (bytes, host) = got;
+        if (host != null && _mangaCoverHosts.contains(host)) {
+          _learnedMangaCoverHost = host;
+        }
+        if (remember) _rememberCover(key, bytes);
         try {
-          final req = await _mangaClient.getUrl(Uri.parse(url));
-          if (attempt < 2) {
-            req.headers.set(HttpHeaders.refererHeader, 'https://18comic.ink/');
+          await file.writeAsBytes(bytes, flush: true);
+          _coverDiskIndex.add(file.path.split('/').last);
+        } catch (_) {}
+        return bytes;
+      }
+      // 直连全失败且订阅代理在跑时，只封面走节点代理兜底
+      // （不改其他流量分流规则）。
+      final vpn = VpnController.instance;
+      if (vpn.running && vpn.port > 0 && vpn.mode != 'direct') {
+        final proxyClient = HttpClient()
+          ..connectionTimeout = const Duration(seconds: 8)
+          ..userAgent = _ua
+          ..findProxy = (_) => 'PROXY 127.0.0.1:${vpn.port}';
+        try {
+          final viaProxy = await _raceMangaCover(url, proxyClient);
+          if (viaProxy != null) {
+            final (bytes, _) = viaProxy;
+            if (remember) _rememberCover(key, bytes);
+            try {
+              await file.writeAsBytes(bytes, flush: true);
+              _coverDiskIndex.add(file.path.split('/').last);
+            } catch (_) {}
+            return bytes;
           }
-          req.headers.set(HttpHeaders.acceptHeader, 'image/*');
-          final resp = await req.close().timeout(const Duration(seconds: 15));
-          if (resp.statusCode != 200) {
-            await resp.drain<void>().catchError((_) {});
-            continue;
-          }
-          final bytes = await resp
-              .fold<BytesBuilder>(BytesBuilder(), (b, chunk) => b..add(chunk))
-              .then((b) => b.takeBytes());
-          if (!_looksLikeImage(bytes)) continue;
-          if (remember) _rememberCover(key, bytes);
-          // 写盘落定再返回：此前 unawaited 写，下载完马上退出
-          // APP 文件可能没写完，下次重进又要重新下载。
-          try {
-            await file.writeAsBytes(bytes, flush: true);
-            _coverDiskIndex.add(file.path.split('/').last);
-          } catch (_) {}
-          return bytes;
-        } catch (_) {
-          if (attempt < 2) {
-            await Future<void>.delayed(
-              Duration(milliseconds: 300 * (attempt + 1)),
-            );
-          }
+        } finally {
+          proxyClient.close(force: true);
         }
       }
       return null;
@@ -790,7 +887,16 @@ void _warmMangaCovers(Iterable<String> urls) {
     }
     _coverWarmQueue.add(u);
   }
-  while (_coverWarmRunning < 4 && _coverWarmQueue.isNotEmpty) {
+  // 滚动中不开新预热（已在跑的不打断），停下自动续泵：
+  // 带宽先给正滑到的可见封面。
+  if (ScrollPauseGate.isScrolling) {
+    ScrollPauseGate.runWhenIdle(
+      _warmMangaCovers,
+      () => _warmMangaCovers(const []),
+    );
+    return;
+  }
+  while (_coverWarmRunning < 2 && _coverWarmQueue.isNotEmpty) {
     final u = _coverWarmQueue.removeAt(0);
     _coverWarmQueued.remove(_mangaCoverKey(u));
     _coverWarmRunning++;
@@ -803,13 +909,15 @@ void _warmMangaCovers(Iterable<String> urls) {
   }
 }
 
+/// 封面强制重试信号：下拉刷新时 bump，失败占位的封面清掉
+/// 失败标记立刻重新请求（此前刷新只拉列表、封面不重试）。
+final _mangaCoverRetryEpoch = ValueNotifier<int>(0);
+
 /// 漫画封面：先内存/磁盘缓存秒开，没有才下载并存盘；加载中是灰底占位不空白。
 class _MangaCover extends StatefulWidget {
   const _MangaCover(
     this.url, {
     this.width,
-    // ignore: unused_element_parameter
-    this.height,
     this.comicId,
     this.backdrop = false,
     this.contain = false,
@@ -820,7 +928,6 @@ class _MangaCover extends StatefulWidget {
   final bool backdrop;
   final bool contain;
   final double? width;
-  final double? height;
   @override
   State<_MangaCover> createState() => _MangaCoverState();
 }
@@ -828,13 +935,23 @@ class _MangaCover extends StatefulWidget {
 class _MangaCoverState extends State<_MangaCover> {
   Uint8List? _bytes;
   File? _file;
+  Timer? _retryTimer;
+  int _retries = 0;
   @override
   void initState() {
     super.initState();
+    _mangaCoverRetryEpoch.addListener(_forceRetry);
     _bytes = _coverBytesCache[_mangaCoverKey(widget.url)];
     // 磁盘命中同步出图：重启重进不闪占位、不像重新加载。
     _file = _bytes == null ? _mangaCoverFileSync(widget.url) : null;
     if (_bytes == null && _file == null) _fetch();
+  }
+
+  void _forceRetry() {
+    if (!mounted || _bytes != null || _file != null) return;
+    _retries = 0;
+    _retryTimer?.cancel();
+    _fetch();
   }
 
   @override
@@ -847,14 +964,21 @@ class _MangaCoverState extends State<_MangaCover> {
     }
   }
 
+  @override
+  void dispose() {
+    _mangaCoverRetryEpoch.removeListener(_forceRetry);
+    _retryTimer?.cancel();
+    super.dispose();
+  }
+
   void _fetch() {
     final url = widget.url;
     unawaited(() async {
       // 原地址失败就依次试按 id 拼的备用封面，不再永久空白书图标。
-      final candidates = [
+      final candidates = <String>{
         url,
         if (widget.comicId != null) ..._fallbackCovers(widget.comicId!),
-      ];
+      };
       for (final candidate in candidates) {
         final bytes = await _loadCoverBytes(candidate);
         if (!mounted || widget.url != url) return;
@@ -863,6 +987,17 @@ class _MangaCoverState extends State<_MangaCover> {
           return;
         }
       }
+      // 失败自动退避重试（此前失败一次永久占位，下载漫画后
+      // 首屏封面全灭就是这个）。滚回来重建也会再试。
+      if (!mounted || widget.url != url || _retries >= 6) return;
+      _retries++;
+      _retryTimer?.cancel();
+      _retryTimer = Timer(
+        Duration(seconds: [2, 4, 8, 15, 25, 40][_retries - 1]),
+        () {
+          if (mounted && _bytes == null && _file == null) _fetch();
+        },
+      );
     }());
   }
 
@@ -875,8 +1010,7 @@ class _MangaCoverState extends State<_MangaCover> {
         context,
         widget.width ??
             (constraints.hasBoundedWidth ? constraints.maxWidth : null),
-        widget.height ??
-            (constraints.hasBoundedHeight ? constraints.maxHeight : null),
+        constraints.hasBoundedHeight ? constraints.maxHeight : null,
       ),
     );
   }
@@ -2472,6 +2606,8 @@ class _MangaSectionState extends State<_MangaSection> {
   }
 
   Future<void> _load({bool silent = false, bool force = false}) async {
+    // 下拉刷新强制重新请求失败封面、清失败标记。
+    if (force) _mangaCoverRetryEpoch.value++;
     final gen = ++_loadGen;
     final cat = _cat;
     final query = _query;
@@ -2495,12 +2631,17 @@ class _MangaSectionState extends State<_MangaSection> {
       setState(() => _loading = false);
       return;
     }
+    // 下拉刷新（force 且当前分类已有内容）：保留已加载内容和
+    // 分页进度，只拉第一页回来合并，不清空、不丢已加载页。
+    final refreshing = force && _items.isNotEmpty && cat != 0;
+    final keptItems = refreshing ? _items : const <_Comic>[];
+    final keptPage = refreshing ? _page : 1;
     if (!silent) {
       // 切换分类/搜索：立刻清掉旧分类内容，显示骨架，绝不串内容。
       // force 刷新当前分类时保留当前内容。
       final cached = _mangaCatCache[cacheKey];
       setState(() {
-        if (cat != 0 || query.isNotEmpty) {
+        if (!refreshing && (cat != 0 || query.isNotEmpty)) {
           // 没缓存也先用推荐分组里同类内容顶上，绝不转圈/空白，
           // 真数据回来立刻替换成该分类最新内容。
           _items = (cached != null && cached.isNotEmpty)
@@ -2509,10 +2650,10 @@ class _MangaSectionState extends State<_MangaSection> {
         }
         _loading = cat == 0 && query.isEmpty ? _groups.isEmpty : _items.isEmpty;
         _error = null;
-        _page = 1;
+        _page = keptPage;
       });
     } else {
-      _page = 1;
+      _page = keptPage;
     }
     try {
       if (cat == 0 && query.isEmpty) {
@@ -2555,8 +2696,17 @@ class _MangaSectionState extends State<_MangaSection> {
         );
         return;
       }
-      final items = await _fetchPage(1, cat: cat, query: query);
+      final fetched = await _fetchPage(1, cat: cat, query: query);
       if (stale()) return;
+      // 刷新合并：新第一页在前，已加载后续分页保留在后面，
+      // 不重排已看内容、封面走缓存。
+      final items = refreshing
+          ? [
+              ...fetched,
+              for (final comic in keptItems)
+                if (!fetched.any((e) => e.id == comic.id)) comic,
+            ]
+          : fetched;
       _mangaCatCache[cacheKey] = items;
       unawaited(
         widget.store.preferences.setString(
@@ -2883,7 +3033,7 @@ class _MangaSectionState extends State<_MangaSection> {
           addRepaintBoundaries: false,
           padding: const EdgeInsets.only(bottom: 96),
           // 预渲染上下分组，滚动时封面不反复重建闪烁。
-          scrollCacheExtent: const ScrollCacheExtent.pixels(2400),
+          scrollCacheExtent: const ScrollCacheExtent.pixels(700),
           // 分组逐个回来时先占等高位置，内容不被顶得乱跳；
           // 加载结束仍没回来的分组才收起。
           itemCount: _mangaGroups.length,
@@ -2966,7 +3116,7 @@ class _MangaSectionState extends State<_MangaSection> {
                   child: ListView.separated(
                     addAutomaticKeepAlives: false,
                     addRepaintBoundaries: false,
-                    scrollCacheExtent: const ScrollCacheExtent.pixels(1600),
+                    scrollCacheExtent: const ScrollCacheExtent.pixels(800),
                     scrollDirection: Axis.horizontal,
                     padding: const EdgeInsets.symmetric(horizontal: 16),
                     itemCount: items.length,
@@ -3004,7 +3154,7 @@ class _MangaSectionState extends State<_MangaSection> {
         physics: shrinkWrap ? const NeverScrollableScrollPhysics() : null,
         controller: _tab == 0 && !shrinkWrap && !ownScroll ? _scroll : null,
         padding: const EdgeInsets.fromLTRB(16, 8, 16, 96),
-        scrollCacheExtent: const ScrollCacheExtent.pixels(2400),
+        scrollCacheExtent: const ScrollCacheExtent.pixels(700),
         gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
           crossAxisCount: landscape ? 2 : 3,
           mainAxisSpacing: 10,
@@ -3356,13 +3506,14 @@ class _ComicDetailPageState extends State<_ComicDetailPage>
   bool _onDetailScroll(ScrollNotification n) {
     if (n.metrics.axis != Axis.vertical) return false;
     if (n.metrics.pixels <= 0) {
-      _topHidden.value = 0;
+      // 同值不赋值：AnimationController.value 无条件通知，
+      // 已隐藏/已显示时每帧赋值会让顶栏 AnimatedBuilder
+      // 跟着滚动逐帧重建。
+      if (_topHidden.value != 0) _topHidden.value = 0;
     } else if (n is ScrollUpdateNotification && n.scrollDelta != null) {
       _topHidden.stop();
-      _topHidden.value = (_topHidden.value + n.scrollDelta! / 56).clamp(
-        0.0,
-        1.0,
-      );
+      final next = (_topHidden.value + n.scrollDelta! / 56).clamp(0.0, 1.0);
+      if (next != _topHidden.value) _topHidden.value = next;
     } else if (n is ScrollEndNotification) {
       _topHidden.animateTo(
         _topHidden.value > .5 ? 1 : 0,
@@ -4401,7 +4552,7 @@ class _ComicReaderPageState extends State<_ComicReaderPage> {
                       padding: EdgeInsets.zero,
                       controller: _scroll,
                       // 大缓存区+保活：上下翻动已看页不销毁、不重新加载。
-                      scrollCacheExtent: const ScrollCacheExtent.pixels(1600),
+                      scrollCacheExtent: const ScrollCacheExtent.pixels(800),
                       itemCount: _images.length,
                       itemBuilder: (context, i) {
                         // 预加载只走 _preloadRange 限并发通道；
@@ -5609,7 +5760,15 @@ void _warmAnimeCovers(
       _animeCoverWarmQueue.add(u);
     }
   }
-  while (_animeCoverWarmRunning < 4 && _animeCoverWarmQueue.isNotEmpty) {
+  // 同漫画预热：滚动中暂停开新任务，停下自动续泵。
+  if (ScrollPauseGate.isScrolling) {
+    ScrollPauseGate.runWhenIdle(
+      _warmAnimeCovers,
+      () => _warmAnimeCovers(const []),
+    );
+    return;
+  }
+  while (_animeCoverWarmRunning < 2 && _animeCoverWarmQueue.isNotEmpty) {
     final url = _animeCoverWarmQueue.removeAt(0);
     _animeCoverWarmRunning++;
     unawaited(
@@ -5825,6 +5984,8 @@ class _AnimeSectionState extends State<_AnimeSection> {
       _loading = false;
     }
     _maybeDrawBanner();
+    // 进了动漫才加载全部组+封面（开机不预加载，不偷跑流量）。
+    unawaited(preloadAnimeSection(widget.store));
     unawaited(_load());
   }
 
@@ -6511,7 +6672,7 @@ class _AnimeSectionState extends State<_AnimeSection> {
           onRefresh: _load,
           child: GridView.builder(
             padding: const EdgeInsets.fromLTRB(8, 8, 8, 96),
-            scrollCacheExtent: const ScrollCacheExtent.pixels(2400),
+            scrollCacheExtent: const ScrollCacheExtent.pixels(700),
             gridDelegate: _animeGridDelegate(context, landscape),
             itemCount: _results.length,
             itemBuilder: (context, i) => KeyedSubtree(
@@ -6541,7 +6702,7 @@ class _AnimeSectionState extends State<_AnimeSection> {
           child: ListView.builder(
             padding: const EdgeInsets.only(bottom: 96),
             // 上下各多留约两组预取：滑到即命中，滑回来不重建不重下。
-            scrollCacheExtent: const ScrollCacheExtent.pixels(2400),
+            scrollCacheExtent: const ScrollCacheExtent.pixels(700),
             // 轮播 + 11 分组，只建可见组，滚动不掉帧。
             itemCount: 1 + _animeGroups.length,
             itemBuilder: (context, index) {
@@ -6767,7 +6928,7 @@ class _AnimeSectionState extends State<_AnimeSection> {
                             scrollDirection: Axis.horizontal,
                             padding: const EdgeInsets.symmetric(horizontal: 16),
                             scrollCacheExtent: const ScrollCacheExtent.pixels(
-                              1600,
+                              800,
                             ),
                             itemCount: items.length,
                             separatorBuilder: (_, _) =>
@@ -6864,7 +7025,7 @@ class _AnimeSectionState extends State<_AnimeSection> {
                                       120,
                                     ),
                                     scrollCacheExtent:
-                                        const ScrollCacheExtent.pixels(2400),
+                                        const ScrollCacheExtent.pixels(700),
                                     gridDelegate: _animeGridDelegate(
                                       context,
                                       landscape,
@@ -7003,7 +7164,7 @@ class _AnimeSearchPageState extends State<_AnimeSearchPage> {
                                     96,
                                   ),
                                   scrollCacheExtent:
-                                      const ScrollCacheExtent.pixels(2400),
+                                      const ScrollCacheExtent.pixels(700),
                                   gridDelegate: _animeGridDelegate(
                                     context,
                                     landscape,
@@ -7145,7 +7306,7 @@ class _AnimeGroupPageState extends State<_AnimeGroupPage> {
                       onRefresh: _refreshFirst,
                       child: GridView.builder(
                         padding: const EdgeInsets.fromLTRB(8, 8, 8, 96),
-                        scrollCacheExtent: const ScrollCacheExtent.pixels(2400),
+                        scrollCacheExtent: const ScrollCacheExtent.pixels(700),
                         gridDelegate: _animeGridDelegate(context, landscape),
                         itemCount: _items.length,
                         itemBuilder: (context, i) => KeyedSubtree(
@@ -7791,13 +7952,14 @@ class _AnimeDetailPageState extends State<_AnimeDetailPage>
   bool _onScroll(ScrollNotification n) {
     if (n.metrics.axis != Axis.vertical) return false;
     if (n.metrics.pixels <= 0) {
-      _topHidden.value = 0;
+      // 同值不赋值：AnimationController.value 无条件通知，
+      // 已隐藏/已显示时每帧赋值会让顶栏 AnimatedBuilder
+      // 跟着滚动逐帧重建。
+      if (_topHidden.value != 0) _topHidden.value = 0;
     } else if (n is ScrollUpdateNotification && n.scrollDelta != null) {
       _topHidden.stop();
-      _topHidden.value = (_topHidden.value + n.scrollDelta! / 56).clamp(
-        0.0,
-        1.0,
-      );
+      final next = (_topHidden.value + n.scrollDelta! / 56).clamp(0.0, 1.0);
+      if (next != _topHidden.value) _topHidden.value = next;
     } else if (n is ScrollEndNotification) {
       _topHidden.animateTo(
         _topHidden.value > .5 ? 1 : 0,
@@ -10660,7 +10822,7 @@ class SectionRecentRow extends StatelessWidget {
           height: coverHeight + 50,
           child: ListView.separated(
             scrollDirection: Axis.horizontal,
-            scrollCacheExtent: const ScrollCacheExtent.pixels(1600),
+            scrollCacheExtent: const ScrollCacheExtent.pixels(800),
             padding: const EdgeInsets.symmetric(horizontal: 16),
             itemCount: items.length,
             separatorBuilder: (_, _) => const SizedBox(width: 10),

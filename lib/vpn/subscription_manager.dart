@@ -697,14 +697,17 @@ class VpnController extends ChangeNotifier {
 
   /// 该模块当前是否应走本地代理（Dart 侧出网用）。
   bool moduleUsesProxy(String entryId) =>
-      running && port > 0 && checkedModules.contains(entryId);
+      mode != 'direct' &&
+      running &&
+      port > 0 &&
+      checkedModules.contains(entryId);
 
   /// 该站源是否可能经订阅代理出网（按分流组判定、保活拉起中
   /// 也算）：后台预取等非播放流量据此跳过，不耗订阅流量。
   bool sourceMayUseProxy(String source) =>
+      mode != 'direct' &&
       (running || desiredRunning) &&
-      checkedGroupsOf(checkedModules)
-          .contains(SourceSite.byId(source).groupId);
+      checkedGroupsOf(checkedModules).contains(SourceSite.byId(source).groupId);
 
   /// 本地 HTTP 代理地址（mpv http-proxy / ExoPlayer 数据源代理用），
   /// 未勾选或未运行时为 null（直连）。
@@ -717,14 +720,14 @@ class VpnController extends ChangeNotifier {
     if (!running || port <= 0) {
       return HttpClient.findProxyFromEnvironment(uri);
     }
-    return checkedModules.contains(entryId)
+    return mode != 'direct' && checkedModules.contains(entryId)
         ? 'PROXY 127.0.0.1:$port'
         : 'DIRECT';
   }
 
   /// 模块安装等非内容流量：代理运行中走本地代理（GitHub 等更易达），
   /// 未运行时恢复环境默认。
-  String findProxyForUtility(Uri uri) => running && port > 0
+  String findProxyForUtility(Uri uri) => mode != 'direct' && running && port > 0
       ? 'PROXY 127.0.0.1:$port'
       : HttpClient.findProxyFromEnvironment(uri);
 
@@ -755,7 +758,9 @@ class VpnController extends ChangeNotifier {
     await save(
       routedSettings(
         original,
-        checkedGroups: checkedGroupsOf(checkedModules),
+        checkedGroups: mode == 'direct'
+            ? const <String>{}
+            : checkedGroupsOf(checkedModules),
         allGroups: allProxyGroups(),
         port: port,
       ),
@@ -1028,6 +1033,7 @@ class VpnController extends ChangeNotifier {
     if (running) {
       try {
         await _channel.setMode(newMode);
+        await _applyRouting();
         await refreshStatus();
       } catch (e) {
         actionError = '模式切换失败：${_friendlyError(e)}';

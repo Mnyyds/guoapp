@@ -144,13 +144,20 @@ class _DownloadsPageState extends State<DownloadsPage>
     if (mounted) setState(() => _selection = null);
   }
 
-  _View _viewFor(int index) {
+  // pending/downloaded 全表分组排序每次 build 只算一遍，三页
+  // 共用（以前每页各算一遍、pending 还算两遍，下载轮询每
+  // 2 秒整页重建时明显顿挫）。
+  _View _viewFor(
+    int index,
+    List<DownloadJob> pendingAll,
+    List<DownloadedDrama> downloadedAll,
+  ) {
     final jobs = widget.downloads.jobs;
     final sources = index == 2
         ? const <SourceSite>[]
         : downloadSources(
             index == 0
-                ? pendingDownloads(jobs)
+                ? pendingAll
                 : [
                     for (final job in jobs)
                       if (job.completed) job,
@@ -160,14 +167,18 @@ class _DownloadsPageState extends State<DownloadsPage>
         ? _sources[index]
         : '';
     bool shown(Drama drama) => source.isEmpty || drama.source == source;
-    final pending = [
-      for (final job in pendingDownloads(jobs))
-        if (shown(job.drama)) job,
-    ];
-    final downloaded = [
-      for (final drama in downloadedDramas(jobs))
-        if (shown(drama.drama)) drama,
-    ];
+    final pending = index == 0
+        ? [
+            for (final job in pendingAll)
+              if (shown(job.drama)) job,
+          ]
+        : const <DownloadJob>[];
+    final downloaded = index == 1
+        ? [
+            for (final drama in downloadedAll)
+              if (shown(drama.drama)) drama,
+          ]
+        : const <DownloadedDrama>[];
     return (
       pending: pending,
       downloaded: downloaded,
@@ -200,7 +211,10 @@ class _DownloadsPageState extends State<DownloadsPage>
     ]),
     builder: (context, _) {
       final index = _tabs.index;
-      final view = _viewFor(index);
+      final jobs = widget.downloads.jobs;
+      final pendingAll = pendingDownloads(jobs);
+      final downloadedAll = downloadedDramas(jobs);
+      final view = _viewFor(index, pendingAll, downloadedAll);
       final body = !widget.downloads.available
           ? StatusView(
               title: tr('当前用户没有下载权限'),
@@ -219,7 +233,13 @@ class _DownloadsPageState extends State<DownloadsPage>
                   : const NeverScrollableScrollPhysics(),
               children: [
                 for (var page = 0; page < _tabs.length; page++)
-                  _page(context, page, page == index ? view : _viewFor(page)),
+                  _page(
+                    context,
+                    page,
+                    page == index
+                        ? view
+                        : _viewFor(page, pendingAll, downloadedAll),
+                  ),
               ],
             )
           : body;
@@ -880,6 +900,8 @@ class _JobRow extends StatelessWidget {
                       drama: job.drama,
                       radius: 8,
                       details: false,
+                      // 48dp 缩略图按 160 解码足够（48*3=144）。
+                      decodeWidth: 160,
                     ),
                   ),
                   Expanded(
@@ -1035,7 +1057,12 @@ class _MergeRow extends StatelessWidget {
               SizedBox(
                 width: 48,
                 height: 72,
-                child: DramaCover(drama: task.drama, radius: 8, details: false),
+                child: DramaCover(
+                  drama: task.drama,
+                  radius: 8,
+                  details: false,
+                  decodeWidth: 160,
+                ),
               ),
               Expanded(
                 child: ExcludeSemantics(

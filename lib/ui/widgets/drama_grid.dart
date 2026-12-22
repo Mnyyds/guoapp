@@ -232,6 +232,7 @@ class _DramaSliverGridState extends State<DramaSliverGrid> {
   Widget build(BuildContext context) => ValueListenableBuilder<bool>(
     valueListenable: coverLandscapeFor(widget.moduleKey),
     builder: (context, landscape, _) => SliverGrid.builder(
+      addRepaintBoundaries: false,
       gridDelegate: AdaptivePosterGridDelegate.drama(
         context,
         columnsRef: _columns,
@@ -289,6 +290,7 @@ class AutoLoadMore extends StatefulWidget {
 
 class _AutoLoadMoreState extends State<AutoLoadMore> {
   BuildContext? _scrollable;
+  bool _loadQueued = false;
 
   @override
   void initState() {
@@ -327,8 +329,14 @@ class _AutoLoadMoreState extends State<AutoLoadMore> {
     if (depth != 0 || metrics.axis != Axis.vertical) return false;
     _scrollable = context;
     final feed = widget.feed;
-    if (metrics.extentAfter < 1600 && feed.canLoadMore) {
-      WidgetsBinding.instance.addPostFrameCallback((_) => feed.loadMore());
+    if (metrics.extentAfter < 900 && feed.canLoadMore && !_loadQueued) {
+      // 滚动中每帧都会走到这里：同帧只排一个回调，
+      // 不堆积 postFrame 任务。
+      _loadQueued = true;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        _loadQueued = false;
+        feed.loadMore();
+      });
     }
     return false;
   }
@@ -398,9 +406,9 @@ class FeedFooter extends StatelessWidget {
                       FocusRing(
                         radius: 999,
                         child: TextButton(
-                          onPressed: feed.hasMore
-                              ? feed.loadMore
-                              : () => feed.reload(force: true),
+                          onPressed: feed.errorIsRefresh || !feed.hasMore
+                              ? () => feed.reload(force: true)
+                              : feed.loadMore,
                           child: Text(tr('重试')),
                         ),
                       ),

@@ -4,11 +4,8 @@ import (
 	"context"
 	"errors"
 	"net/url"
-	"regexp"
 	"strings"
 )
-
-var CoverMetaTag = regexp.MustCompile(`(?is)<meta\b[^>]*>`)
 
 func (d *Downloader) nativeCoverAddress(ctx context.Context, drama LibraryDrama) (string, error) {
 	source, id, valid := SplitProviderDramaID(drama.ID)

@@ -27,6 +27,27 @@ type Drama struct {
 	Poster            any                `json:"poster"`
 	Thumb             any                `json:"thumb"`
 	Thumbnail         any                `json:"thumbnail"`
+	// 备用封面字段：同源模块（黄直连岭等）常见写法，cover 为空时
+	// 横版/竖版封面里仍有图，其他 App 能显示就是读了这些字段。
+	HorizontalCover   any `json:"horizontalCover"`
+	HorizontalCoverSn any `json:"horizontal_cover"`
+	VerticalCover     any `json:"verticalCover"`
+	VerticalCoverSn   any `json:"vertical_cover"`
+	CoverImage        any `json:"coverImage"`
+	CoverImageSnake   any `json:"cover_image"`
+	PosterURL         any `json:"posterUrl"`
+	PosterURLSnake    any `json:"poster_url"`
+	ThumbURL          any `json:"thumbUrl"`
+	ThumbnailURL      any `json:"thumbnailUrl"`
+	ImgURL            any `json:"imgUrl"`
+	PicURL            any `json:"picUrl"`
+	ImagePath         any `json:"imagePath"`
+	Banner            any `json:"banner"`
+	BannerURL         any `json:"bannerUrl"`
+	Backdrop          any `json:"backdrop"`
+	Still             any `json:"still"`
+	Screenshot        any `json:"screenshot"`
+	PreviewCover      any `json:"previewCover"`
 	TotalEpisode      any                `json:"totalEpisode"`
 	TotalEpisodeSnake any                `json:"total_episode"`
 	ChapterCount      any                `json:"chapterCount"`

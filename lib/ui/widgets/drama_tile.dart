@@ -257,6 +257,10 @@ class DramaTile extends StatelessWidget {
       rank: rank,
       showScore: showScore,
       exploreBlur: exploreBlur,
+      // 网格卡面约 113dp 宽（横版两列约 175dp），按卡面
+      // 解码而非详情大图的 380：解码/内存/滚动 raster 都省
+      // 约三成，卡面清晰度不变（113*2.75≈311<320）。
+      decodeWidth: landscape ? 520 : 320,
     ),
     label: [
       if (rank != null) tr('第{0}名', [rank]),
@@ -378,7 +382,12 @@ class ProgressPoster extends StatelessWidget {
       cover: Stack(
         fit: StackFit.expand,
         children: [
-          DramaCover(drama: drama, radius: _coverRadius, details: false),
+          DramaCover(
+            drama: drama,
+            radius: _coverRadius,
+            details: false,
+            decodeWidth: landscape ? 520 : 320,
+          ),
           if (tag != null || (badge != null && selected == null))
             Positioned(
               left: 8,

@@ -120,13 +120,6 @@ class SourceSite {
       _byId[id] ?? SourceSite(id, id, '', available: false);
 }
 
-class SourceGroup {
-  const SourceGroup(this.id, this.name, this.sources);
-  final String id;
-  final String name;
-  final List<SourceSite> sources;
-}
-
 class CatalogCategory {
   const CatalogCategory(this.id, this.name, {this.local = false});
   static const all = CatalogCategory('', '全部');

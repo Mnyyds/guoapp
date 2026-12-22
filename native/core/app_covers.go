@@ -10,6 +10,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"hash/crc32"
 	"io"
 	"net/http"
 	"net/url"
@@ -37,9 +38,10 @@ type nativeCoverEntry struct {
 }
 
 type nativeCoverCall struct {
-	done chan struct{}
-	path string
-	err  error
+	done  chan struct{}
+	path  string
+	err   error
+	rules []CoverDecrypt
 }
 
 type nativeMemoryCover struct {
@@ -48,14 +50,16 @@ type nativeMemoryCover struct {
 }
 
 type nativeMemoryCoverCall struct {
-	done chan struct{}
-	data []byte
-	err  error
+	done  chan struct{}
+	data  []byte
+	err   error
+	rules []CoverDecrypt
 }
 
 type nativeCoverCache struct {
 	directory     string
 	downloader    *Downloader
+	compat        *learnedCoverRules
 	mu            sync.RWMutex
 	scanMu        sync.Mutex
 	scanned       bool
@@ -82,6 +86,7 @@ func (cache *nativeCoverCache) coverPath(key string, heic bool) string {
 func newNativeCoverCache(directory string, downloader *Downloader) *nativeCoverCache {
 	return &nativeCoverCache{
 		directory: filepath.Join(directory, "covers-v1"), downloader: downloader,
+		compat:  newLearnedCoverRules(directory),
 		entries: map[string]nativeCoverEntry{}, pending: map[string]*nativeCoverCall{},
 		memory: map[string]nativeMemoryCover{}, memoryPending: map[string]*nativeMemoryCoverCall{},
 		slots: make(chan struct{}, 8), limit: nativeCoverCacheBytes,
@@ -106,17 +111,20 @@ func (cache *nativeCoverCache) scan() {
 		return
 	}
 	hasV2 := false
+	hasV3 := false
 	for _, file := range files {
 		if file.Name() == ".v2" && !file.IsDir() {
 			hasV2 = true
-			break
+		}
+		if file.Name() == ".v3" && !file.IsDir() {
+			hasV3 = true
 		}
 	}
 	scanned := make(map[string]nativeCoverEntry, len(files))
 	var legacyImgKeys []string
 	for _, file := range files {
 		name := file.Name()
-		if name == ".v2" {
+		if name == ".v2" || name == ".v3" {
 			continue
 		}
 		if strings.HasPrefix(name, ".decode-") && !file.IsDir() {
@@ -154,6 +162,29 @@ func (cache *nativeCoverCache) scan() {
 		scanned[key] = entry
 		if !entry.heicKnown {
 			legacyImgKeys = append(legacyImgKeys, key)
+		}
+	}
+	if !hasV3 {
+		// 一次性毒化缓存清理：旧版本可能把加密/非图片字节当封面
+		// 落盘，之后一直命中坏缓存显示占位图。逐个验文件头，
+		// 非图片的删掉，下次进入自动重新拉取解密。
+		for key, entry := range scanned {
+			filePath := cache.coverPath(key, entry.heic)
+			header := make([]byte, 256)
+			file, err := os.Open(filePath)
+			if err != nil {
+				delete(scanned, key)
+				continue
+			}
+			count, _ := file.Read(header)
+			_ = file.Close()
+			if !nativeIsCoverImage(header[:count]) {
+				_ = os.Remove(filePath)
+				delete(scanned, key)
+			}
+		}
+		if file, err := os.OpenFile(filepath.Join(cache.directory, ".v3"), os.O_CREATE|os.O_WRONLY, 0600); err == nil {
+			_ = file.Close()
 		}
 	}
 	cache.mu.Lock()
@@ -535,6 +566,11 @@ func ValidNativeCoverURL(address *url.URL) bool {
 }
 
 func (cache *nativeCoverCache) loadAddress(ctx context.Context, drama LibraryDrama, force bool) (string, string, error) {
+	var hgxRules []CoverDecrypt
+	var hgxReferer string
+	if realURL, referer, rules, ok := parseHgxPicCover(drama.Cover); ok {
+		drama.Cover, hgxReferer, hgxRules = realURL, referer, rules
+	}
 	drama.Cover = cache.downloader.repairCover(drama)
 	address, err := url.Parse(drama.Cover)
 	if err != nil || !ValidNativeCoverURL(address) {
@@ -545,6 +581,9 @@ func (cache *nativeCoverCache) loadAddress(ctx context.Context, drama LibraryDra
 		source = SourceFromDramaID(drama.ID)
 	}
 	referer := nativeCoverReferer(cache.downloader, source, drama.Cover)
+	if hgxReferer != "" {
+		referer = hgxReferer
+	}
 	key := coverKeyDigest(source, drama.Cover, referer)
 	cache.mu.RLock()
 	entry, found := cache.entries[key]
@@ -613,7 +652,7 @@ func (cache *nativeCoverCache) loadAddress(ctx context.Context, drama LibraryDra
 			cache.mu.Unlock()
 			return "", "", errors.New("海报正在加载，请稍后重试")
 		}
-		call = &nativeCoverCall{done: make(chan struct{})}
+		call = &nativeCoverCall{done: make(chan struct{}), rules: hgxRules}
 		cache.pending[key] = call
 		go cache.fetch(key, source, drama, referer, fallback, call)
 	}
@@ -667,7 +706,7 @@ func (cache *nativeCoverCache) writeCoverFile(filePath string, data []byte) erro
 }
 
 func (cache *nativeCoverCache) fetch(key, source string, drama LibraryDrama, referer, fallback string, call *nativeCoverCall) {
-	ctx, cancel := context.WithTimeout(withProxySource(context.Background(), source), 25*time.Second)
+	ctx, cancel := context.WithTimeout(withCoverDecryptRules(withProxySource(context.Background(), source), call.rules), 25*time.Second)
 	defer cancel()
 	var data []byte
 	var err error
@@ -725,22 +764,127 @@ func (cache *nativeCoverCache) fetch(key, source string, drama LibraryDrama, ref
 	}
 }
 
+// coverHeadersFor returns module-declared cover request headers (manifest
+// coverHeaders), already validated at manifest parse time.
+func (cache *nativeCoverCache) coverHeadersFor(source string) map[string]string {
+	if cache.downloader == nil || source == "" {
+		return nil
+	}
+	provider, ok := cache.downloader.provider(source)
+	if !ok {
+		return nil
+	}
+	return provider.Descriptor().CoverHeaders
+}
+
+// download fetches a cover with the module's declared headers first. On an
+// anti-hotlink style failure (401/403/404/429 or a non-image body) it retries
+// with the cover origin as Referer, then with no Referer, so modules whose
+// image CDN checks Referer differently from their API base still load.
 func (cache *nativeCoverCache) download(ctx context.Context, source, address, referer string) ([]byte, error) {
+	declared := cache.coverHeadersFor(source)
+	first := referer
+	for name, value := range declared {
+		if strings.EqualFold(name, "Referer") {
+			first = value
+		}
+	}
+	referers := []string{first}
+	if parsed, err := url.Parse(address); err == nil && parsed.Host != "" {
+		origin := parsed.Scheme + "://" + parsed.Host + "/"
+		if origin != first {
+			referers = append(referers, origin)
+		}
+	}
+	if first != "" {
+		referers = append(referers, "")
+	}
+	var lastErr error
+	// 瞬时失败（超时/连接重置/5xx/429）自动重试：列表里几张封面
+	// 因网络抖动或并发排队失败时，不再一张失败就一直占位。
+	for attempt := 0; attempt < 3; attempt++ {
+		for index, candidate := range referers {
+			data, err := cache.downloadOnce(ctx, source, address, candidate, declared)
+			if err == nil {
+				return data, nil
+			}
+			lastErr = err
+			if ctx.Err() != nil {
+				return nil, err
+			}
+			if index < len(referers)-1 && coverRetryableError(err) {
+				continue
+			}
+			break
+		}
+		if attempt == 2 || !coverTransientError(lastErr) {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(time.Duration(400<<attempt) * time.Millisecond):
+		}
+	}
+	return nil, lastErr
+}
+
+func coverTransientError(err error) bool {
+	if err == nil {
+		return false
+	}
+	message := err.Error()
+	for _, marker := range []string{
+		"HTTP 429", "HTTP 500", "HTTP 502", "HTTP 503", "HTTP 504",
+		"未返回有效海报", "timeout", "Timeout", "deadline",
+		"connection reset", "connection refused", "EOF", "broken pipe",
+		"no such host", "temporary failure",
+	} {
+		if strings.Contains(message, marker) {
+			return true
+		}
+	}
+	return false
+}
+
+func coverRetryableError(err error) bool {
+	message := err.Error()
+	for _, marker := range []string{"HTTP 401", "HTTP 403", "HTTP 404", "HTTP 429", "未返回有效海报"} {
+		if strings.Contains(message, marker) {
+			return true
+		}
+	}
+	return false
+}
+
+func (cache *nativeCoverCache) downloadOnce(ctx context.Context, source, address, referer string, declared map[string]string) ([]byte, error) {
 	request, err := http.NewRequestWithContext(context.WithValue(ctx, nativeCoverNetworkKey{}, true), http.MethodGet, address, nil)
 	if err != nil {
 		return nil, err
 	}
 	request.Header.Set("User-Agent", UserAgent)
-	request.Header.Set("Referer", referer)
+	if referer != "" {
+		request.Header.Set("Referer", referer)
+	}
 	request.Header.Set("Accept", "image/webp,image/jpeg,image/png,image/gif,*/*;q=0.5")
 	request.Header.Set("Sec-Fetch-Mode", "no-cors")
 	request.Header.Set("Sec-Fetch-Dest", "image")
+	for name, value := range declared {
+		if strings.EqualFold(name, "Referer") {
+			continue // referer variant is chosen by download()
+		}
+		request.Header.Set(name, value)
+	}
 	client := *cache.downloader.client
 	client.CheckRedirect = func(request *http.Request, via []*http.Request) error {
 		if len(via) >= 5 || !ValidNativeCoverURL(request.URL) {
 			return errors.New("海报重定向地址无效")
 		}
-		request.Header.Set("Referer", referer)
+		if referer != "" {
+			request.Header.Set("Referer", referer)
+		} else {
+			request.Header.Del("Referer")
+		}
 		return nil
 	}
 	response, err := client.Do(request)
@@ -769,15 +913,12 @@ func (cache *nativeCoverCache) download(ctx context.Context, source, address, re
 	if nativeIsCoverImage(data) {
 		return data, nil
 	}
-	decrypts, decryptErr := cache.coverDecryptRules(ctx, source, address)
-	data = nativeDecodeCoverWith(data, decrypts)
-	if !nativeIsCoverImage(data) {
-		if decryptErr != nil {
-			return nil, decryptErr
-		}
-		return nil, errors.New("站源未返回有效海报")
+	if image, ok := cache.decodeCoverCompat(ctx, source, address, data); ok {
+		return image, nil
 	}
-	return data, nil
+	// 解密规则本身出错（key 格式等）也不能掐断换 Referer 重试链：
+	// 统一报可重试的无效海报，让 download() 继续试其它 Referer。
+	return nil, errors.New("站源未返回有效海报")
 }
 
 func (cache *nativeCoverCache) coverDecryptRules(ctx context.Context, source, address string) ([]CoverDecrypt, error) {
@@ -788,11 +929,15 @@ func (cache *nativeCoverCache) coverDecryptRules(ctx context.Context, source, ad
 	if !ok {
 		return nil, nil
 	}
-	decryptor, ok := providerAs[CoverDecryptProvider](provider)
-	if !ok {
-		return nil, nil
+	rules := append([]CoverDecrypt(nil), provider.Descriptor().CoverDecrypt...)
+	if decryptor, ok := providerAs[CoverDecryptProvider](provider); ok {
+		declared, err := decryptor.CoverDecrypt(ctx, address)
+		if err != nil && len(rules) == 0 {
+			return nil, err
+		}
+		rules = append(rules, declared...)
 	}
-	return decryptor.CoverDecrypt(ctx, address)
+	return rules, nil
 }
 
 func nativeDecodeCover(data []byte) []byte {
@@ -809,6 +954,9 @@ func nativeDecodeCoverWith(data []byte, decrypts []CoverDecrypt) []byte {
 		}
 	}
 	if image, ok := nativeDecodeSingleByteXORCover(data); ok {
+		return image
+	}
+	if image, ok := nativeDecodeRepeatingXORProbe(data); ok {
 		return image
 	}
 	return data
@@ -933,13 +1081,22 @@ func nativeDecodeDeclaredAESECB(data []byte, decrypt *CoverDecrypt) ([]byte, boo
 }
 
 func nativeDecodeDeclaredXOR(data []byte, decrypt *CoverDecrypt) ([]byte, bool) {
-	key := decrypt.keyBytes
+	if image, ok := nativeDecodeXORWithKey(data, decrypt.keyBytes, decrypt.Limit); ok {
+		return image, true
+	}
+	if len(decrypt.altKeyBytes) > 0 {
+		return nativeDecodeXORWithKey(data, decrypt.altKeyBytes, decrypt.Limit)
+	}
+	return nil, false
+}
+
+func nativeDecodeXORWithKey(data, key []byte, limit int) ([]byte, bool) {
 	if len(key) == 0 || len(data) == 0 {
 		return nil, false
 	}
 	xorTotal := len(data)
-	if decrypt.Limit > 0 {
-		xorTotal = min(xorTotal, decrypt.Limit)
+	if limit > 0 {
+		xorTotal = min(xorTotal, limit)
 	}
 	var probeBuf [256]byte
 	probeLen := min(len(probeBuf), len(data))
@@ -969,16 +1126,26 @@ func nativeDecodeDeclaredXOR(data []byte, decrypt *CoverDecrypt) ([]byte, bool) 
 }
 
 func nativeDecodeDeclaredTextXOR(data []byte, decrypt *CoverDecrypt) ([]byte, bool) {
-	if len(data) < 16 || len(decrypt.keyBytes) != 1 {
+	if image, ok := nativeDecodeTextXORWithMask(data, decrypt.keyBytes, decrypt.Limit); ok {
+		return image, true
+	}
+	if len(decrypt.altKeyBytes) == 1 {
+		return nativeDecodeTextXORWithMask(data, decrypt.altKeyBytes, decrypt.Limit)
+	}
+	return nil, false
+}
+
+func nativeDecodeTextXORWithMask(data, key []byte, limitValue int) ([]byte, bool) {
+	if len(data) < 16 || len(key) != 1 {
 		return nil, false
 	}
-	mask := decrypt.keyBytes[0]
+	mask := key[0]
 	for index, char := range []byte("data:") {
 		if data[index]^mask != char {
 			return nil, false
 		}
 	}
-	limit := decrypt.Limit
+	limit := limitValue
 	if limit <= 0 {
 		limit = coverDecryptDefaultText
 	}
@@ -1013,8 +1180,13 @@ func nativeDecodeDeclaredTextXOR(data []byte, decrypt *CoverDecrypt) ([]byte, bo
 }
 
 func nativeDecodeSingleByteXORCover(data []byte) ([]byte, bool) {
+	image, _, ok := nativeDecodeSingleByteXORCoverWithRule(data)
+	return image, ok
+}
+
+func nativeDecodeSingleByteXORCoverWithRule(data []byte) ([]byte, byte, bool) {
 	if len(data) <= 16 {
-		return nil, false
+		return nil, 0, false
 	}
 	key := data[0]
 	payload := data[1:]
@@ -1024,14 +1196,291 @@ func nativeDecodeSingleByteXORCover(data []byte) ([]byte, bool) {
 		header[index] = payload[index] ^ key
 	}
 	if !nativeIsCoverImage(header[:probeLen]) {
-		return nil, false
+		return nil, 0, false
 	}
 	plain := make([]byte, len(payload))
 	copy(plain, header[:probeLen])
 	for index := probeLen; index < len(payload); index++ {
 		plain[index] = payload[index] ^ key
 	}
-	return plain, true
+	return plain, key, true
+}
+
+// nativeDecodeRepeatingXORProbe is the generic fallback for covers whose
+// first N bytes are XOR-obfuscated with a repeating key but whose module
+// declared no (or a broken) coverDecrypt rule — e.g. old API1 modules or
+// a stale protocol cache. It derives candidate keys from known image
+// header templates and only accepts a result whose decoded header parses
+// as a real image structure, so random payloads are not mangled.
+func nativeDecodeRepeatingXORProbe(data []byte) ([]byte, bool) {
+	image, _, _, ok := nativeDecodeRepeatingXORProbeWithRule(data)
+	return image, ok
+}
+
+func nativeDecodeRepeatingXORProbeWithRule(data []byte) ([]byte, []byte, int, bool) {
+	if len(data) < 64 {
+		return nil, nil, 0, false
+	}
+	type template struct {
+		known map[int]byte
+		kind  string
+	}
+	jfif := map[int]byte{0: 0xff, 1: 0xd8, 2: 0xff, 3: 0xe0, 4: 0x00, 5: 0x10,
+		6: 'J', 7: 'F', 8: 'I', 9: 'F', 10: 0x00, 11: 0x01, 12: 0x01}
+	jfif12 := map[int]byte{0: 0xff, 1: 0xd8, 2: 0xff, 3: 0xe0, 4: 0x00, 5: 0x10,
+		6: 'J', 7: 'F', 8: 'I', 9: 'F', 10: 0x00, 11: 0x01, 12: 0x02}
+	exif := map[int]byte{0: 0xff, 1: 0xd8, 2: 0xff, 3: 0xe1,
+		6: 'E', 7: 'x', 8: 'i', 9: 'f', 10: 0x00, 11: 0x00}
+	// EXIF 段长（4,5）不定，但 TIFF 头（12-15）固定：补上后
+	// 13 字节文本密钥只剩 2 个未知字节，可小范围试出。
+	// 黄直连岭整批模块封面多为 EXIF JPEG，此前探测全灭。
+	exifII := map[int]byte{0: 0xff, 1: 0xd8, 2: 0xff, 3: 0xe1,
+		6: 'E', 7: 'x', 8: 'i', 9: 'f', 10: 0x00, 11: 0x00,
+		12: 'I', 13: 'I', 14: 0x2a, 15: 0x00}
+	exifMM := map[int]byte{0: 0xff, 1: 0xd8, 2: 0xff, 3: 0xe1,
+		6: 'E', 7: 'x', 8: 'i', 9: 'f', 10: 0x00, 11: 0x00,
+		12: 'M', 13: 'M', 14: 0x00, 15: 0x2a}
+	// IFD 偏移通常为 8（16-19），钉死后 13 字节密钥零未知，
+	// 避免段长字节试错出半坏图。
+	exifII8 := map[int]byte{0: 0xff, 1: 0xd8, 2: 0xff, 3: 0xe1,
+		6: 'E', 7: 'x', 8: 'i', 9: 'f', 10: 0x00, 11: 0x00,
+		12: 'I', 13: 'I', 14: 0x2a, 15: 0x00, 16: 0x08, 17: 0x00, 18: 0x00, 19: 0x00}
+	exifMM8 := map[int]byte{0: 0xff, 1: 0xd8, 2: 0xff, 3: 0xe1,
+		6: 'E', 7: 'x', 8: 'i', 9: 'f', 10: 0x00, 11: 0x00,
+		12: 'M', 13: 'M', 14: 0x00, 15: 0x2a, 16: 0x00, 17: 0x00, 18: 0x00, 19: 0x08}
+	png := map[int]byte{0: 0x89, 1: 'P', 2: 'N', 3: 'G', 4: '\r', 5: '\n', 6: 0x1a, 7: '\n',
+		8: 0x00, 9: 0x00, 10: 0x00, 11: 0x0d, 12: 'I', 13: 'H', 14: 'D', 15: 'R'}
+	gif := map[int]byte{0: 'G', 1: 'I', 2: 'F', 3: '8', 4: '9', 5: 'a'}
+	webp := map[int]byte{0: 'R', 1: 'I', 2: 'F', 3: 'F', 8: 'W', 9: 'E', 10: 'B', 11: 'P'}
+	templates := []template{
+		{png, "png"}, {jfif, "jpeg"}, {jfif12, "jpeg"}, {exifII8, "jpeg"}, {exifMM8, "jpeg"}, {exifII, "jpeg"}, {exifMM, "jpeg"}, {exif, "jpeg"}, {webp, "webp"}, {gif, "gif"},
+	}
+	limits := []int{100, 128, 256, 512, 1024, 2048, 4096, 8192, len(data)}
+	for _, tpl := range templates {
+		for keyLen := 4; keyLen <= 32; keyLen++ {
+			key := make([]byte, keyLen)
+			known := make([]bool, keyLen)
+			consistent := true
+			for pos, want := range tpl.known {
+				if pos >= len(data) {
+					consistent = false
+					break
+				}
+				derived := data[pos] ^ want
+				if known[pos%keyLen] && key[pos%keyLen] != derived {
+					consistent = false
+					break
+				}
+				key[pos%keyLen] = derived
+				known[pos%keyLen] = true
+			}
+			if !consistent {
+				continue
+			}
+			var unknown []int
+			for i := range known {
+				if !known[i] {
+					unknown = append(unknown, i)
+				}
+			}
+			if len(unknown) > 2 {
+				continue
+			}
+			// 未知字节试值范围：已推导密钥字节全为可打印 ASCII 时
+			// 未知字节也按可打印试（文本密钥，95^2 可控）；
+			// 非文本密钥只试 1 个未知字节，避免 256^2 重活。
+			printableKey := true
+			for i := range known {
+				if known[i] && (key[i] < 0x20 || key[i] > 0x7e) {
+					printableKey = false
+					break
+				}
+			}
+			var values []byte
+			switch {
+			case len(unknown) == 0:
+				values = []byte{0}
+			case printableKey:
+				for v := 0x20; v <= 0x7e; v++ {
+					values = append(values, byte(v))
+				}
+			case len(unknown) == 1:
+				for v := 0; v < 256; v++ {
+					values = append(values, byte(v))
+				}
+			default:
+				continue
+			}
+			attempts := 1
+			for range unknown {
+				attempts *= len(values)
+			}
+			for attempt := 0; attempt < attempts; attempt++ {
+				candidate := append([]byte(nil), key...)
+				value := attempt
+				for _, index := range unknown {
+					candidate[index] = values[value%len(values)]
+					value /= len(values)
+				}
+				for _, limit := range limits {
+					if limit > len(data) {
+						continue
+					}
+					// 先只解头部窗口验证，避免 brute 时反复拷贝整图。
+					window := min(len(data), 4096)
+					head := make([]byte, window)
+					decryptEnd := min(limit, window)
+					copy(head[decryptEnd:], data[decryptEnd:window])
+					for i := 0; i < decryptEnd; i++ {
+						head[i] = data[i] ^ candidate[i%keyLen]
+					}
+					if !validProbedCover(head, tpl.kind) {
+						continue
+					}
+					decoded := make([]byte, len(data))
+					copy(decoded, data)
+					for i := 0; i < limit; i++ {
+						decoded[i] = data[i] ^ candidate[i%keyLen]
+					}
+					// limit 猜错会把尾部也解坏：用文件尾标记区分
+					// 真 limit 与过大的 limit，避免返回半坏的图。
+					if !validProbedCoverTail(decoded, tpl.kind) {
+						continue
+					}
+					return decoded, candidate, limit, true
+				}
+			}
+		}
+	}
+	return nil, nil, 0, false
+}
+
+func validProbedCoverTail(data []byte, kind string) bool {
+	switch kind {
+	case "jpeg":
+		// 部分上游封面 EOI 后带填充字节（黄直连岭实测 ffd9 后跟
+		// 重复填充），尾标记在末尾小窗口内即算完整。
+		if len(data) < 2 {
+			return false
+		}
+		window := data[max(0, len(data)-256):]
+		return bytes.Contains(window, []byte{0xff, 0xd9})
+	case "png":
+		iend := []byte{0x00, 0x00, 0x00, 0x00, 'I', 'E', 'N', 'D', 0xae, 0x42, 0x60, 0x82}
+		if len(data) < len(iend) {
+			return false
+		}
+		window := data[max(0, len(data)-256):]
+		return bytes.Contains(window, iend)
+	case "gif":
+		if len(data) < 1 {
+			return false
+		}
+		window := data[max(0, len(data)-256):]
+		return bytes.IndexByte(window, 0x3b) >= 0
+	case "webp":
+		if len(data) < 8 {
+			return false
+		}
+		size := int(data[4]) | int(data[5])<<8 | int(data[6])<<16 | int(data[7])<<24
+		return size == len(data)-8
+	}
+	return false
+}
+
+func validProbedCover(data []byte, kind string) bool {
+	switch kind {
+	case "jpeg":
+		return validJPEGHeader(data)
+	case "png":
+		if len(data) < 33 || !nativeIsCoverImage(data) {
+			return false
+		}
+		width := int(data[16])<<24 | int(data[17])<<16 | int(data[18])<<8 | int(data[19])
+		height := int(data[20])<<24 | int(data[21])<<16 | int(data[22])<<8 | int(data[23])
+		if width <= 0 || height <= 0 || width > 20000 || height > 20000 {
+			return false
+		}
+		crc := crc32.ChecksumIEEE(data[12:29])
+		stored := uint32(data[29])<<24 | uint32(data[30])<<16 | uint32(data[31])<<8 | uint32(data[32])
+		return crc == stored
+	case "gif":
+		if len(data) < 13 || !nativeIsCoverImage(data) {
+			return false
+		}
+		width := int(data[6]) | int(data[7])<<8
+		height := int(data[8]) | int(data[9])<<8
+		return width > 0 && height > 0 && width <= 20000 && height <= 20000
+	case "webp":
+		if len(data) < 21 || !nativeIsCoverImage(data) {
+			return false
+		}
+		chunk := string(data[12:16])
+		return chunk == "VP8 " || chunk == "VP8L" || chunk == "VP8X"
+	}
+	return false
+}
+
+// validJPEGHeader walks JPEG markers until SOS/SOF, requiring sane
+// segment lengths and a frame header with sane dimensions. A wrong XOR
+// key or wrong decrypt limit corrupts segment lengths and fails here.
+func validJPEGHeader(data []byte) bool {
+	if len(data) < 4 || data[0] != 0xff || data[1] != 0xd8 {
+		return false
+	}
+	offset := 2
+	sawFrame := false
+	for offset+4 <= len(data) && offset < 65536 {
+		if data[offset] != 0xff {
+			return false
+		}
+		marker := data[offset+1]
+		if marker == 0xd9 {
+			return sawFrame
+		}
+		if marker >= 0xd0 && marker <= 0xd7 || marker == 0x01 {
+			offset += 2
+			continue
+		}
+		length := int(data[offset+2])<<8 | int(data[offset+3])
+		if length < 2 {
+			return false
+		}
+		if offset+2+length > len(data) {
+			// 头部窗口截断：已见到帧头即可，剩余段无法在此验证。
+			return sawFrame
+		}
+		switch marker {
+		case 0xe0:
+			if length < 7 || string(data[offset+4:offset+9]) != "JFIF\x00" {
+				return false
+			}
+		case 0xe1:
+			if length < 8 || string(data[offset+4:offset+10]) != "Exif\x00\x00" {
+				return false
+			}
+		case 0xc0, 0xc1, 0xc2:
+			if length < 8 || data[offset+4] != 8 {
+				return false
+			}
+			height := int(data[offset+5])<<8 | int(data[offset+6])
+			width := int(data[offset+7])<<8 | int(data[offset+8])
+			components := int(data[offset+9])
+			if width <= 0 || height <= 0 || width > 20000 || height > 20000 ||
+				components < 1 || components > 4 || length != 8+3*components {
+				return false
+			}
+			sawFrame = true
+		case 0xda: // SOS: entropy data follows, header parsed cleanly.
+			if length < 6 || int(data[offset+4]) < 1 || int(data[offset+4]) > 4 ||
+				length != 6+2*int(data[offset+4]) {
+				return false
+			}
+			return sawFrame
+		}
+		offset += 2 + length
+	}
+	return sawFrame
 }
 
 func nativeIsCoverImage(data []byte) bool {
@@ -1094,6 +1543,11 @@ func (cache *nativeCoverCache) clearMemory() {
 }
 
 func (cache *nativeCoverCache) loadAddressMemory(ctx context.Context, drama LibraryDrama, force bool) ([]byte, error) {
+	var hgxRules []CoverDecrypt
+	var hgxReferer string
+	if realURL, referer, rules, ok := parseHgxPicCover(drama.Cover); ok {
+		drama.Cover, hgxReferer, hgxRules = realURL, referer, rules
+	}
 	drama.Cover = cache.downloader.repairCover(drama)
 	address, err := url.Parse(drama.Cover)
 	if err != nil || !ValidNativeCoverURL(address) {
@@ -1104,6 +1558,9 @@ func (cache *nativeCoverCache) loadAddressMemory(ctx context.Context, drama Libr
 		source = SourceFromDramaID(drama.ID)
 	}
 	referer := nativeCoverReferer(cache.downloader, source, drama.Cover)
+	if hgxReferer != "" {
+		referer = hgxReferer
+	}
 	digest := sha256.Sum256([]byte(source + "\x00" + drama.Cover + "\x00" + referer))
 	key := hex.EncodeToString(digest[:])
 	cache.mu.Lock()
@@ -1121,7 +1578,7 @@ func (cache *nativeCoverCache) loadAddressMemory(ctx context.Context, drama Libr
 			cache.mu.Unlock()
 			return nil, errors.New("海报正在加载，请稍后重试")
 		}
-		call = &nativeMemoryCoverCall{done: make(chan struct{})}
+		call = &nativeMemoryCoverCall{done: make(chan struct{}), rules: hgxRules}
 		cache.memoryPending[key] = call
 		go cache.fetchMemory(key, source, drama, referer, call)
 	}
@@ -1135,7 +1592,7 @@ func (cache *nativeCoverCache) loadAddressMemory(ctx context.Context, drama Libr
 }
 
 func (cache *nativeCoverCache) fetchMemory(key, source string, drama LibraryDrama, referer string, call *nativeMemoryCoverCall) {
-	ctx, cancel := context.WithTimeout(withProxySource(context.Background(), source), 25*time.Second)
+	ctx, cancel := context.WithTimeout(withCoverDecryptRules(withProxySource(context.Background(), source), call.rules), 25*time.Second)
 	defer cancel()
 	var data []byte
 	var err error

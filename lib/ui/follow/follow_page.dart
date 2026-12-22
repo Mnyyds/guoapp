@@ -657,7 +657,7 @@ class _FollowPageState extends State<FollowPage> {
       columnsRef: _gridColumns,
     );
     final scroll = CustomScrollView(
-      scrollCacheExtent: const ScrollCacheExtent.pixels(2400),
+      scrollCacheExtent: const ScrollCacheExtent.pixels(1000),
       dragStartBehavior: AppScope.dragStartOf(context),
       physics: pullable ? const AlwaysScrollableScrollPhysics() : null,
       slivers: [

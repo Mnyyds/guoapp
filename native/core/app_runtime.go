@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -185,15 +186,15 @@ type nativeEngine struct {
 	catalogFlushTimer     *time.Timer
 	searchCacheMu         sync.RWMutex
 	searchCache           map[string]nativeSearchEntry
-	covers              *nativeCoverCache
-	stream              *nativeStreamServer
-	cast                nativeCast
-	playbacks           map[string]nativePlaybackChoice
-	playbackMu          sync.Mutex
-	playbackSequence    int64
-	playbackCancel      context.CancelFunc
-	sourceCatalogMu     sync.Mutex
-	sourceCatalogs      map[string]chan struct{}
+	covers                *nativeCoverCache
+	stream                *nativeStreamServer
+	cast                  nativeCast
+	playbacks             map[string]nativePlaybackChoice
+	playbackMu            sync.Mutex
+	playbackSequence      int64
+	playbackCancel        context.CancelFunc
+	sourceCatalogMu       sync.Mutex
+	sourceCatalogs        map[string]chan struct{}
 }
 
 var nativeState struct {
@@ -206,7 +207,7 @@ func NativeText(value any) string {
 	case string:
 		return strings.TrimSpace(v)
 	case map[string]any:
-		for _, key := range []string{"url", "src", "cover", "image", "pic"} {
+		for _, key := range []string{"url", "src", "path", "cover", "coverUrl", "cover_url", "image", "imageUrl", "pic", "poster", "horizontalCover", "verticalCover", "thumbnailUrl", "thumb"} {
 			if text := NativeText(v[key]); text != "" {
 				return text
 			}
@@ -229,7 +230,11 @@ func NativeText(value any) string {
 
 func NativeNormalize(drama Drama) LibraryDrama {
 	cover := ""
-	for _, value := range []any{drama.Cover, drama.CoverURL, drama.CoverURLSnake, drama.Image, drama.ImageURL, drama.ImageURLSnake, drama.Img, drama.Pic, drama.Picture, drama.Poster, drama.Thumb, drama.Thumbnail} {
+	coverValues := []any{drama.Cover, drama.CoverURL, drama.CoverURLSnake, drama.Image, drama.ImageURL, drama.ImageURLSnake, drama.Img, drama.Pic, drama.Picture, drama.Poster, drama.Thumb, drama.Thumbnail,
+		drama.VerticalCover, drama.VerticalCoverSn, drama.HorizontalCover, drama.HorizontalCoverSn, drama.CoverImage, drama.CoverImageSnake,
+		drama.PosterURL, drama.PosterURLSnake, drama.ThumbURL, drama.ThumbnailURL, drama.ImgURL, drama.PicURL, drama.ImagePath,
+		drama.Banner, drama.BannerURL, drama.Backdrop, drama.Still, drama.Screenshot, drama.PreviewCover}
+	for _, value := range coverValues {
 		candidate := NativeText(value)
 		if strings.HasPrefix(candidate, "//") {
 			candidate = "https:" + candidate
@@ -237,6 +242,27 @@ func NativeNormalize(drama Drama) LibraryDrama {
 		if IsProviderHTTPMediaURL(candidate) {
 			cover = candidate
 			break
+		}
+	}
+	if cover == "" {
+		// 相对路径封面：按模块声明的 baseUrl 拼域名，不直接丢弃。
+		if source, _, ok := SplitProviderDramaID(drama.ID); ok {
+			if descriptor, found := registeredDescriptor(source); found && descriptor.BaseURL != "" {
+				if base, err := url.Parse(descriptor.BaseURL); err == nil && base.IsAbs() {
+					for _, value := range coverValues {
+						candidate := NativeText(value)
+						if candidate == "" || strings.Contains(candidate, "://") {
+							continue
+						}
+						if ref, err := url.Parse(candidate); err == nil {
+							if resolved := base.ResolveReference(ref).String(); IsProviderHTTPMediaURL(resolved) {
+								cover = resolved
+								break
+							}
+						}
+					}
+				}
+			}
 		}
 	}
 	episodes := 0
@@ -330,6 +356,7 @@ func newNativeEngine(directory, cache, downloads string) (*nativeEngine, error) 
 	}()
 	initGroup.Wait()
 	go engine.covers.scan()
+	go engine.covers.compat.refreshRemote(d.client)
 	return engine, nil
 }
 
@@ -462,6 +489,10 @@ func nativeDispatch(input nativeInput) (any, error) {
 		return map[string]any{"items": items}, err
 	case "moduleIndex":
 		return engine.moduleStore(ctx)
+	case "bundledIndex":
+		// 内置模块清单只读安装包内嵌数据，不联网：模块页一进来
+		// 就能显示内置区，不等在线索引/缓存。
+		return map[string]any{"items": bundledIndexEntries()}, nil
 	case "prepareModule":
 		return engine.prepareModule(ctx, input.File, input.URL, input.Source, input.Bundled)
 	case "installModule":
@@ -543,6 +574,9 @@ func nativeDispatch(input nativeInput) (any, error) {
 		return map[string]any{"items": items}, err
 	case "cover":
 		return engine.loadCover(ctx, input.Drama, input.Force)
+	case "exportCompatRules":
+		rules, count := engine.covers.compat.exportJSON()
+		return map[string]any{"rules": rules, "count": count}, nil
 	case "prepareCover":
 		return engine.prepareCover(ctx, input.Drama)
 	case "detail":
@@ -702,7 +736,15 @@ func (engine *nativeEngine) nativeCatalog(ctx context.Context, input nativeInput
 			ctx = context.WithValue(ctx, LibraryMoreKey{}, true)
 		}
 	}
-	items, result.HasMore, err = registered.CatalogPage(ctx, page, category)
+	type catalogResult struct {
+		items   []Drama
+		hasMore bool
+	}
+	catalog, catalogErr := retryOnTokenError(ctx, func() (catalogResult, error) {
+		items, hasMore, err := registered.CatalogPage(ctx, page, category)
+		return catalogResult{items: items, hasMore: hasMore}, err
+	})
+	items, result.HasMore, err = catalog.items, catalog.hasMore, catalogErr
 	if err != nil && len(items) == 0 {
 		return result, err
 	}
@@ -734,7 +776,15 @@ func (engine *nativeEngine) nativeDetail(ctx context.Context, drama LibraryDrama
 	if !ok {
 		return nil, errors.New("请选择有效站源")
 	}
-	raw, chapters, err := p.Detail(ctx, sourceID)
+	type detailResult struct {
+		raw      Drama
+		chapters []Chapter
+	}
+	detail, err := retryOnTokenError(ctx, func() (detailResult, error) {
+		raw, chapters, err := p.Detail(ctx, sourceID)
+		return detailResult{raw: raw, chapters: chapters}, err
+	})
+	raw, chapters := detail.raw, detail.chapters
 	if err != nil {
 		return nil, err
 	}

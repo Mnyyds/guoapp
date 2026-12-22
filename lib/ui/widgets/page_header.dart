@@ -265,20 +265,40 @@ class PageHeader extends StatelessWidget {
             ? phoneHeight
             : 80,
         child: Row(
+          // 标题靠左、操作按钮贴右边缘。不能用 Flexible(标题)+
+          // Spacer：两者 flex 相同会平分剩余空间，按钮只被推到
+          // 约 3/4 处、右边空一大截（收藏页刷新/编辑就是这样）。
+          mainAxisAlignment: MainAxisAlignment.spaceBetween,
           children: [
-            // 模块名完整显示不遮挡不省略，右边图标紧凑靠右。
-            Semantics(
-              header: true,
-              child: Text(
-                title,
-                maxLines: 1,
-                softWrap: false,
-                style: Theme.of(context).textTheme.headlineMedium,
+            // 模块名完整显示不省略：太长自动缩小字号，
+            // 右边功能图标固定不动、不被挤出屏幕。
+            Flexible(
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Flexible(
+                    child: Semantics(
+                      header: true,
+                      child: FittedBox(
+                        fit: BoxFit.scaleDown,
+                        alignment: Alignment.centerLeft,
+                        child: Text(
+                          title,
+                          maxLines: 1,
+                          softWrap: false,
+                          style: Theme.of(context).textTheme.headlineMedium,
+                        ),
+                      ),
+                    ),
+                  ),
+                  ?titleTrailing,
+                ],
               ),
             ),
-            ?titleTrailing,
-            const Spacer(),
-            ...actions,
+            if (actions.isNotEmpty) ...[
+              const SizedBox(width: 8),
+              Row(mainAxisSize: MainAxisSize.min, children: actions),
+            ],
           ],
         ),
       ),

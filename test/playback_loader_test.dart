@@ -65,7 +65,8 @@ void main() {
   });
 
   test('preload waits for a healthy current buffer', () {
-    // 旧门槛 1.5 秒领先就预加载抢带宽；现在中段需 8 秒。
+    // 中段领先 3 秒即准备下一集（短剧手动切集早，8 秒门槛
+    // 导致切集时没准备好、黑屏转圈）。
     expect(
       preloadBufferReady(
         aheadMs: 1500,
@@ -77,17 +78,17 @@ void main() {
     );
     expect(
       preloadBufferReady(
-        aheadMs: 8000,
+        aheadMs: 3000,
         remainingMs: 60000,
         buffering: false,
         playing: true,
       ),
       isTrue,
     );
-    // 片尾放宽到 3 秒，保证切集前来得及。
+    // 片尾放宽到 2 秒，保证切集前来得及。
     expect(
       preloadBufferReady(
-        aheadMs: 3000,
+        aheadMs: 2000,
         remainingMs: 20000,
         buffering: false,
         playing: true,

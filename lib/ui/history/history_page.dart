@@ -553,7 +553,7 @@ class _HistoryPageState extends State<HistoryPage> {
       columnsRef: _gridColumns,
     );
     return CustomScrollView(
-      scrollCacheExtent: const ScrollCacheExtent.pixels(2400),
+      scrollCacheExtent: const ScrollCacheExtent.pixels(1000),
       dragStartBehavior: AppScope.dragStartOf(context),
       slivers: [
         SliverPadding(

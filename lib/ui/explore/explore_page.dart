@@ -600,7 +600,7 @@ class ExplorePageState extends State<ExplorePage> {
             child: hero,
           );
     final scroll = CustomScrollView(
-      scrollCacheExtent: const ScrollCacheExtent.pixels(2400),
+      scrollCacheExtent: const ScrollCacheExtent.pixels(700),
       controller: controller,
       dragStartBehavior: AppScope.dragStartOf(context),
       physics: const AlwaysScrollableScrollPhysics(),

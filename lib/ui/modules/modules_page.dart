@@ -20,6 +20,7 @@ import '../settings/settings_rows.dart';
 import 'lan_transfer_dialog.dart';
 import 'module_install.dart';
 import '../settings/source_account_view.dart';
+import '../widgets/app_switch.dart';
 import '../widgets/bar_button.dart';
 import '../widgets/focus_ring.dart';
 import '../widgets/form_text_field.dart';
@@ -76,7 +77,10 @@ class _ModulesPageState extends State<ModulesPage>
     with SingleTickerProviderStateMixin {
   late final _tabs = TabController(length: _tabLabels.length, vsync: this)
     ..addListener(_tabChanged);
-  List<SourceModule>? _modules;
+  // 已装模块列表进程内缓存：来回进出模块页直接复用，
+  // 不再每次进入都调核心重拉+整页重建（进出卡顿主因）。
+  static List<SourceModule>? _cachedModules;
+  List<SourceModule>? _modules = _cachedModules;
   List<String>? _moving;
   String? _error;
   // 在线仓库索引缓存（原仓库+Mnyyds 共存）：首次进页面自动加载显示
@@ -87,6 +91,8 @@ class _ModulesPageState extends State<ModulesPage>
   ModuleStore? _index = _cachedIndex;
   String? _indexError;
   bool _indexLoading = false;
+  bool _bundledLoading = false;
+  String? _bundledError;
   bool _modulesLoading = false;
   bool _busy = false;
   String _busyLabel = '';
@@ -108,17 +114,33 @@ class _ModulesPageState extends State<ModulesPage>
 
   bool get _canInstall => _store.profile.admin && !_store.locked && !_busy;
 
+  void _restrictedChanged() {
+    if (mounted) setState(() {});
+  }
+
   @override
   void initState() {
     super.initState();
+    restrictedEnabled.addListener(_restrictedChanged);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _refresh();
       _restoreIndex();
+      // 缓存已有内置条目就不再种子合并/联网拉清单；
+      // 此前每次进入都 bundledIndex+写缓存+重建，且与
+      // _loadBundledIfMissing 竞态导致反复联网拉清单。
+      if (!(_index?.entries.any((e) => e.bundled) ?? false)) {
+        _seedBundled().then((_) {
+          if (mounted && !(_index?.entries.any((e) => e.bundled) ?? false)) {
+            _loadBundledIfMissing();
+          }
+        });
+      }
     });
   }
 
   @override
   void dispose() {
+    restrictedEnabled.removeListener(_restrictedChanged);
     _tabs.dispose();
     _groupsScope.dispose();
     _detailScope.dispose();
@@ -129,14 +151,109 @@ class _ModulesPageState extends State<ModulesPage>
   }
 
   void _tabChanged() {
-    if (!_tabs.indexIsChanging) setState(() {});
+    if (_tabs.indexIsChanging) return;
+    setState(() {});
+    // 点进在线仓库/内置就当场补加载：初始加载若因缓存缺条目或
+    // 在线拉取失败没出内容，切到页签立刻补上，不用手动刷新。
+    if ((_tabs.index == 1 || _tabs.index == 2) &&
+        _index == null &&
+        !_indexLoading) {
+      _restoreIndex();
+    }
+    if (_tabs.index == 2 && !(_index?.entries.any((e) => e.bundled) ?? false)) {
+      _seedBundled();
+    }
   }
 
-  Future<void> _refresh() async {
+  // 内置模块清单在安装包里，本地直读不联网：进页面立刻合并进
+  // 索引显示，缓存里缺内置条目、在线索引拉失败都不再让内置区
+  // 空白。已有更新的内置条目（右上角刷新拉的上游版）不降级。
+  Future<void> _seedBundled() async {
+    try {
+      final seeded = await _repository.bundledIndex();
+      if (!mounted || seeded.isEmpty) return;
+      final existing = _index?.entries ?? const <ModuleIndexEntry>[];
+      final keep = <ModuleIndexEntry>[];
+      final seededIds = <String>{};
+      for (final entry in seeded) {
+        final id = canonicalModuleId(entry.id);
+        seededIds.add(id);
+        final current = existing
+            .where((e) => e.bundled && canonicalModuleId(e.id) == id)
+            .firstOrNull;
+        keep.add(
+          current != null &&
+                  isNewerModuleVersion(current.version, entry.version)
+              ? current
+              : entry,
+        );
+      }
+      final entries = [
+        for (final e in existing)
+          if (!(e.bundled && seededIds.contains(canonicalModuleId(e.id)))) e,
+        ...keep,
+      ];
+      final index = ModuleStore(entries, warning: _index?.warning ?? '');
+      _cachedIndex = index;
+      _store.preferences.setString(
+        _indexCacheKey,
+        jsonEncode([for (final e in entries) e.toJson()]),
+      );
+      if (mounted) setState(() => _index = index);
+    } catch (_) {
+      // 本地直读失败不打扰：在线索引/手动刷新仍可补上。
+    }
+  }
+
+  // 内置区条目来源：安装包未内嵌模块时，清单只能实时拉上游
+  // （红果 Triner/hg_module）。以前只有右上角手动刷新才拉，
+  // 缓存里又没有内置条目，进内置区就是空白。改为进模块页/
+  // 切到内置页签时缺条目就自动拉清单合并显示（只拉清单，
+  // 不自动安装、不弹提示；手动刷新保留查更新+安装流程）。
+  Future<void> _loadBundledIfMissing() async {
+    if (_bundledLoading) return;
+    if (_index?.entries.any((e) => e.bundled) ?? false) return;
+    _bundledLoading = true;
+    try {
+      final fetched = await fetchBundledEntries();
+      if (!mounted) return;
+      final fetchedIds = {for (final e in fetched) e.id};
+      final entries = [
+        for (final e in _index?.entries ?? const <ModuleIndexEntry>[])
+          if (!(e.bundled &&
+              (fetchedIds.contains(e.id) ||
+                  e.id == 'hanime1' ||
+                  e.id == 'mh18')))
+            e,
+        ...fetched,
+      ];
+      final index = ModuleStore(entries, warning: _index?.warning ?? '');
+      _cachedIndex = index;
+      _store.preferences.setString(
+        _indexCacheKey,
+        jsonEncode([for (final e in entries) e.toJson()]),
+      );
+      setState(() {
+        _index = index;
+        _bundledError = null;
+      });
+    } catch (failure) {
+      if (mounted) {
+        setState(() => _bundledError = tr('内置模块清单加载失败：{0}', [failure]));
+      }
+    } finally {
+      _bundledLoading = false;
+      if (mounted) setState(() {});
+    }
+  }
+
+  Future<void> _refresh({bool force = false}) async {
     if (_modulesLoading) return;
+    if (!force && _cachedModules != null) return;
     _modulesLoading = true;
     try {
       final modules = await _repository.modules();
+      _cachedModules = modules;
       if (mounted) {
         setState(() {
           _modules = modules;
@@ -200,6 +317,13 @@ class _ModulesPageState extends State<ModulesPage>
       if (entries.isEmpty && warnings.isNotEmpty) {
         throw Exception(warnings.join(tr('；')));
       }
+      // 在线刷新不冲掉已有内置条目：拉回的集合里没有的内置条目
+      // 原样保留并一起存缓存，免得下次进内置区又空白。
+      final fetchedIds = {for (final e in entries) canonicalModuleId(e.id)};
+      entries.addAll([
+        for (final e in _index?.entries ?? const <ModuleIndexEntry>[])
+          if (e.bundled && !fetchedIds.contains(canonicalModuleId(e.id))) e,
+      ]);
       final index = ModuleStore(entries, warning: warnings.join(tr('；')));
       _cachedIndex = index;
       // 存下列表，下次进页面直接显示，不空白；刷新只负责查更新。
@@ -246,7 +370,7 @@ class _ModulesPageState extends State<ModulesPage>
           _busyLabel = '';
         });
       }
-      await _refresh();
+      await _refresh(force: true);
     }
   }
 
@@ -688,39 +812,69 @@ class _ModulesPageState extends State<ModulesPage>
     padding: AppScope.of(context).television
         ? const EdgeInsets.fromLTRB(24, 8, televisionInset, 27)
         : const EdgeInsets.fromLTRB(16, 8, 16, 24),
+    // 与其他列表页一致的预构建范围：行懒构建后滚动不现建卡。
+    scrollCacheExtent: const ScrollCacheExtent.pixels(800),
     itemCount: children.length,
     itemBuilder: (_, index) => children[index],
-    separatorBuilder: (_, _) => const SizedBox(height: 12),
+    // 卡行自带与下一项的间距（见 _rowItems），其余项固定 12，
+    // 与改懒构建前 Column spacing + 列表 separator 完全一致。
+    separatorBuilder: (_, index) => SizedBox(
+      height: children[index] is _Spaced
+          ? (children[index] as _Spaced).spacing
+          : 12,
+    ),
   );
 
   /// 模块卡横向一排 2/3 个（外观设置 moduleColumns），开关在卡右上对齐。
-  Widget _rows(List<Widget> header, List<Widget> cards) =>
-      ValueListenableBuilder<int>(
-        valueListenable: moduleColumns,
-        builder: (context, columns, _) {
-          final rows = <Widget>[...header];
-          for (var i = 0; i < cards.length; i += columns) {
-            rows.add(
-              IntrinsicHeight(
-                child: Row(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  // 三格间距收窄，方框能大一点，按钮不被挤出框外。
-                  spacing: columns == 3 ? 6 : 10,
-                  children: [
-                    for (var j = 0; j < columns; j++)
-                      Expanded(
-                        child: i + j < cards.length
-                            ? cards[i + j]
-                            : const SizedBox.shrink(),
-                      ),
-                  ],
-                ),
-              ),
-            );
-          }
-          return Column(spacing: columns == 3 ? 8 : 12, children: rows);
-        },
+  /// 返回逐行列表项供 [_list] 真懒构建：此前整面卡墙是一个
+  /// Column 塞进列表单项，全部卡片一次建完+排版，模块多时
+  /// 进页与每次重建都全量付账。卡片本身、顺序、间距不变，
+  /// 只是屏外行不再提前构建。[trailing] 是本组最后一行与
+  /// 下一组之间的间距（默认行距；分组之间传 12 与原样一致）。
+  List<Widget> _rowItems(
+    int columns,
+    List<Widget> header,
+    List<Widget> cards, {
+    double? trailing,
+  }) {
+    final spacing = columns == 3 ? 8.0 : 12.0;
+    final rows = <Widget>[
+      for (var i = 0; i < header.length; i++)
+        _Spaced(
+          // 本组无卡时组尾间距落在最后一个标题项上。
+          cards.isEmpty && i == header.length - 1
+              ? (trailing ?? spacing)
+              : spacing,
+          header[i],
+        ),
+    ];
+    for (var i = 0; i < cards.length; i += columns) {
+      final last = i + columns >= cards.length;
+      rows.add(
+        _Spaced(
+          last ? (trailing ?? spacing) : spacing,
+          IntrinsicHeight(
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              // 三格间距收窄，方框能大一点，按钮不被挤出框外。
+              spacing: columns == 3 ? 6 : 10,
+              children: [
+                for (var j = 0; j < columns; j++)
+                  Expanded(
+                    // 每卡独立重绘层：滚动/按钮状态变化只重绘
+                    // 本卡，不牵连整面模块卡墙。
+                    child: i + j < cards.length
+                        ? RepaintBoundary(child: cards[i + j])
+                        : const SizedBox.shrink(),
+                  ),
+              ],
+            ),
+          ),
+        ),
       );
+    }
+    return rows;
+  }
 
   Widget _installedTab() {
     final modules = switch (_modules) {
@@ -840,34 +994,64 @@ class _ModulesPageState extends State<ModulesPage>
       );
     }
 
-    return _list([
-      _rows(header, [
-        if (modules != null)
-          for (final module in modules) draggable(module),
-      ]),
-    ]);
+    return ValueListenableBuilder<int>(
+      valueListenable: moduleColumns,
+      builder: (context, columns, _) => _list(
+        _rowItems(columns, header, [
+          if (modules != null)
+            for (final module in modules) draggable(module),
+        ]),
+      ),
+    );
   }
 
-  Widget _sectionTitle(String title, String owner) => Padding(
-    padding: const EdgeInsets.only(top: 4),
-    child: Row(
-      spacing: 8,
-      children: [
-        Text(
-          title,
-          style: Theme.of(
-            context,
-          ).textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w700),
+  // 分组标题：标题与仓库名各自 Flexible 省略、基线对齐，底下垫
+  // 一层半透明底色——滚动到页签栏下方时不与页签指示线/背景图
+  // 文字叠影重叠（真机截图「我的仓库模块 Mnyyds」叠字）。
+  Widget _sectionTitle(String title, String owner) {
+    final theme = Theme.of(context);
+    return Padding(
+      padding: const EdgeInsets.only(top: 6, bottom: 2),
+      child: DecoratedBox(
+        decoration: BoxDecoration(
+          color: theme.colorScheme.surfaceContainerHighest.withValues(
+            alpha: 0.72,
+          ),
+          borderRadius: BorderRadius.circular(10),
         ),
-        Text(
-          owner,
-          style: Theme.of(context).textTheme.bodySmall?.copyWith(
-            color: Theme.of(context).colorScheme.onSurfaceVariant,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+          child: Row(
+            spacing: 8,
+            crossAxisAlignment: CrossAxisAlignment.baseline,
+            textBaseline: TextBaseline.alphabetic,
+            children: [
+              Flexible(
+                child: Text(
+                  title,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: theme.textTheme.titleMedium?.copyWith(
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              ),
+              Flexible(
+                child: Text(
+                  owner,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: theme.textTheme.bodySmall?.copyWith(
+                    color: theme.colorScheme.onSurfaceVariant,
+                  ),
+                ),
+              ),
+            ],
           ),
         ),
-      ],
-    ),
-  );
+      ),
+    );
+  }
 
   Widget _catalogTab({required bool bundled}) {
     final enabled = _canInstall;
@@ -884,6 +1068,11 @@ class _ModulesPageState extends State<ModulesPage>
     final byOwnerId = <String, ModuleIndexEntry>{};
     for (final entry in _index?.entries ?? const <ModuleIndexEntry>[]) {
       if (entry.bundled != bundled) continue;
+      // 没开限制级：在线/内置里面只有红果，其他条目不可见。
+      if (!restrictedEnabled.value &&
+          canonicalModuleId(entry.id) != hongguoSourceId) {
+        continue;
+      }
       // mh18 / Hanime1 模块已撤出内置：漫画、动漫是内置分区，不是模块。
       if (bundled && (entry.id == 'hanime1' || entry.id == 'mh18')) continue;
       final key = '${entry.owner}|${entry.id}';
@@ -899,165 +1088,200 @@ class _ModulesPageState extends State<ModulesPage>
         if (!installed.contains(canonicalModuleId(entry.id))) entry,
     ];
     // 已装模块也留在在线仓库里显示更新入口，不用卸载才能下载最新版。
-    final entries = [...listed]
-      ..sort(
-        (a, b) => (missing.containsKey(a.id) ? 0 : 1).compareTo(
-          missing.containsKey(b.id) ? 0 : 1,
-        ),
-      );
-    return _list([
-      if (warning.isNotEmpty) _Note(warning),
-      if (!bundled && uninstalled.isNotEmpty)
-        SettingsCard(
-          children: [
-            SettingsTile(
-              icon: Icons.download_rounded,
-              title: tr('安装全部站源'),
-              subtitle: tr('在线仓库里还有 {0} 个未安装', [uninstalled.length]),
-              enabled: enabled,
-              onTap: enabled ? () => _installAll(uninstalled) : null,
-            ),
-          ],
-        ),
-      if (_indexError ?? _error case final error?)
-        _Note(error)
-      else if (_modules == null || (_index == null && _indexLoading))
-        const _Loading()
-      else if (_index == null)
-        _Note(tr('点「在线仓库」右上角刷新获取最新模块。'))
-      else if (listed.isEmpty && warning.isEmpty)
-        _Note(bundled ? tr('这个安装包没有内置模块。') : tr('在线仓库里还没有模块。'))
-      else if (entries.isEmpty && listed.isNotEmpty)
-        _Note(bundled ? tr('内置模块都已安装。') : tr('在线仓库里的模块都已安装。'))
-      else if (bundled)
-        _rows(const [], [
-          for (final entry in entries)
+    // 自动排序三档（原仓库/我的仓库分组内各自生效，内置区同理）：
+    // 有更新（已装但上游有新版）最前面，未安装其次，
+    // 已安装且最新沉最后面。稳定分区保持同档原有相对顺序；
+    // 缺失来源的未装模块在未安装档内仍靠前。
+    // 安装/更新/卸载后 _modules 刷新重建本页，顺序自动重排，
+    // 更新完的沉到已安装档，不用手动刷新。
+    bool isInstalled(ModuleIndexEntry entry) =>
+        installed.contains(canonicalModuleId(entry.id));
+    bool hasUpdate(ModuleIndexEntry entry) {
+      final version = installedVersions[canonicalModuleId(entry.id)];
+      return version != null && isNewerModuleVersion(entry.version, version);
+    }
+
+    int rankOf(ModuleIndexEntry entry) =>
+        hasUpdate(entry) ? 0 : (isInstalled(entry) ? 2 : 1);
+    final entries = [
+      for (final e in listed)
+        if (rankOf(e) == 0) e,
+      for (final e in listed)
+        if (rankOf(e) == 1 && missing.containsKey(e.id)) e,
+      for (final e in listed)
+        if (rankOf(e) == 1 && !missing.containsKey(e.id)) e,
+      for (final e in listed)
+        if (rankOf(e) == 2) e,
+    ];
+    // 内置区卡片（模块条目 + 漫画/动漫分区卡）连同排序档位，
+    // 供三档稳定分区排序。分区卡无更新概念：未装 1 档、已装 2 档。
+    final bundledCards = <(int, Widget)>[
+      if (bundled) ...[
+        for (final entry in entries)
+          (
+            rankOf(entry),
             _IndexCard(
               entry: entry,
               records: missing[canonicalModuleId(entry.id)],
               installedVersion: installedVersions[canonicalModuleId(entry.id)],
               onInstall: enabled ? () => _installIndexed(entry) : null,
             ),
-          // 漫画分区：内置分区源（非模块），与红果/动漫分区并列，
-          // 右上角刷新检查上游更新，有新版手动更新。
-          _ModuleCard(
-            name: tr('禁漫天堂'),
-            adult: true,
-            version: mangaSectionVersion,
-            id: 'manga-section',
-            body: [
-              Text(
-                tr('内置分区源 · {0}', [mangaSectionSource]),
-                style: TextStyle(
-                  color: Theme.of(context).colorScheme.onSurfaceVariant,
-                  fontSize: 12,
-                ),
-              ),
-              Text(tr('短剧 / 漫画 / 动漫三分区之一，源已内置；点右上角刷新检查更新。')),
-            ],
-            actions: [
-              FocusRing(
-                radius: 20,
-                child: FilledButton.tonalIcon(
-                  style: _cardButton(
-                    Theme.of(context).colorScheme,
-                    primary: !_store.mangaSectionInstalled,
-                  ),
-                  onPressed: enabled
-                      ? () async {
-                          await _store.setMangaSectionInstalled(
-                            !_store.mangaSectionInstalled,
-                          );
-                          if (mounted) setState(() {});
-                        }
-                      : null,
-                  icon: Icon(
-                    _store.mangaSectionInstalled
-                        ? Icons.delete_outline_rounded
-                        : Icons.download_rounded,
-                  ),
-                  label: Text(tr(_store.mangaSectionInstalled ? '卸载' : '安装')),
-                ),
-              ),
-            ],
           ),
-          // 动漫分区：内置分区源（非模块），与红果/漫画分区并列，
-          // 右上角刷新检查上游更新，有新版手动更新。
-          _ModuleCard(
-            name: tr('Hanime1'),
-            adult: true,
-            version: animeSectionVersion,
-            id: 'anime-section',
-            body: [
-              Text(
-                tr('内置分区源 · {0}', [animeSectionSource]),
-                style: TextStyle(
-                  color: Theme.of(context).colorScheme.onSurfaceVariant,
-                  fontSize: 12,
-                ),
-              ),
-              Text(tr('短剧 / 漫画 / 动漫三分区之一，源已内置；点右上角刷新检查更新。')),
-            ],
-            actions: [
-              FocusRing(
-                radius: 20,
-                child: FilledButton.tonalIcon(
-                  style: _cardButton(
-                    Theme.of(context).colorScheme,
-                    primary: !_store.animeSectionInstalled,
-                  ),
-                  onPressed: enabled
-                      ? () async {
-                          await _store.setAnimeSectionInstalled(
-                            !_store.animeSectionInstalled,
-                          );
-                          if (mounted) setState(() {});
-                        }
-                      : null,
-                  icon: Icon(
-                    _store.animeSectionInstalled
-                        ? Icons.delete_outline_rounded
-                        : Icons.download_rounded,
-                  ),
-                  label: Text(tr(_store.animeSectionInstalled ? '卸载' : '安装')),
-                ),
-              ),
-            ],
+        if (restrictedEnabled.value)
+          (
+            _store.mangaSectionInstalled ? 2 : 1,
+            _bundledSectionCard(
+              name: tr('禁漫天堂'),
+              version: mangaSectionVersion,
+              id: 'manga-section',
+              source: mangaSectionSource,
+              installed: _store.mangaSectionInstalled,
+              setInstalled: _store.setMangaSectionInstalled,
+              enabled: enabled,
+            ),
           ),
-        ])
-      else ...[
-        // 原仓库在上面，我的仓库在下面单独标注。
-        _rows(
-          [_sectionTitle(tr('原仓库模块'), tr('guoapp-modules'))],
-          [
-            for (final entry in entries)
-              if (entry.owner.isEmpty)
-                _IndexCard(
-                  entry: entry,
-                  records: missing[canonicalModuleId(entry.id)],
-                  installedVersion:
-                      installedVersions[canonicalModuleId(entry.id)],
-                  onInstall: enabled ? () => _installIndexed(entry) : null,
-                ),
-          ],
-        ),
-        _rows(
-          [_sectionTitle(tr('我的仓库模块'), tr('Mnyyds'))],
-          [
-            for (final entry in entries)
-              if (entry.owner == 'Mnyyds')
-                _IndexCard(
-                  entry: entry,
-                  records: missing[canonicalModuleId(entry.id)],
-                  installedVersion:
-                      installedVersions[canonicalModuleId(entry.id)],
-                  onInstall: enabled ? () => _installIndexed(entry) : null,
-                ),
-          ],
-        ),
+        if (restrictedEnabled.value)
+          (
+            _store.animeSectionInstalled ? 2 : 1,
+            _bundledSectionCard(
+              name: tr('Hanime1'),
+              version: animeSectionVersion,
+              id: 'anime-section',
+              source: animeSectionSource,
+              installed: _store.animeSectionInstalled,
+              setInstalled: _store.setAnimeSectionInstalled,
+              enabled: enabled,
+            ),
+          ),
       ],
-    ]);
+    ];
+    return ValueListenableBuilder<int>(
+      valueListenable: moduleColumns,
+      builder: (context, columns, _) => _list([
+        if (warning.isNotEmpty) _Note(warning),
+        if (!bundled && uninstalled.isNotEmpty)
+          SettingsCard(
+            children: [
+              SettingsTile(
+                icon: Icons.download_rounded,
+                title: tr('安装全部站源'),
+                subtitle: tr('在线仓库里还有 {0} 个未安装', [uninstalled.length]),
+                enabled: enabled,
+                onTap: enabled ? () => _installAll(uninstalled) : null,
+              ),
+            ],
+          ),
+        // 报错只作提示条，不遮住已有内容：内置条目本地直读、在线
+        // 条目有缓存时，首屏先显示内容，失败原因附在上面。
+        if (_indexError ?? _error case final error?) _Note(error),
+        if (bundled && _bundledError != null) _Note(_bundledError!),
+        if (_modules == null ||
+            (_index == null && _indexLoading) ||
+            (bundled && _bundledLoading && listed.isEmpty))
+          const _Loading()
+        else if (_index == null)
+          _Note(tr('点「在线仓库」右上角刷新获取最新模块。'))
+        else if (!bundled && listed.isEmpty && warning.isEmpty)
+          _Note(tr('在线仓库里还没有模块。'))
+        else if (entries.isEmpty && listed.isNotEmpty && !bundled)
+          _Note(bundled ? tr('内置模块都已安装。') : tr('在线仓库里的模块都已安装。'))
+        else if (bundled)
+          ..._rowItems(columns, const [], [
+            // 内置区同样三档排序：有更新在前、未安装其次、
+            // 已安装在后（含漫画/动漫分区卡），稳定分区保持
+            // 原相对顺序；装/更新/卸后重建自动重排。
+            for (final card in bundledCards)
+              if (card.$1 == 0) card.$2,
+            for (final card in bundledCards)
+              if (card.$1 == 1) card.$2,
+            for (final card in bundledCards)
+              if (card.$1 == 2) card.$2,
+          ])
+        else ...[
+          // 原仓库在上面，我的仓库在下面单独标注。
+          ..._rowItems(
+            columns,
+            [_sectionTitle(tr('原仓库模块'), tr('guoapp-modules'))],
+            [
+              for (final entry in entries)
+                if (entry.owner.isEmpty)
+                  _IndexCard(
+                    entry: entry,
+                    records: missing[canonicalModuleId(entry.id)],
+                    installedVersion:
+                        installedVersions[canonicalModuleId(entry.id)],
+                    onInstall: enabled ? () => _installIndexed(entry) : null,
+                  ),
+            ],
+            trailing: 12,
+          ),
+          ..._rowItems(
+            columns,
+            [_sectionTitle(tr('我的仓库模块'), tr('Mnyyds'))],
+            [
+              for (final entry in entries)
+                if (entry.owner == 'Mnyyds')
+                  _IndexCard(
+                    entry: entry,
+                    records: missing[canonicalModuleId(entry.id)],
+                    installedVersion:
+                        installedVersions[canonicalModuleId(entry.id)],
+                    onInstall: enabled ? () => _installIndexed(entry) : null,
+                  ),
+            ],
+          ),
+        ],
+      ]),
+    );
   }
+
+  // 漫画/动漫分区卡：内置分区源（非模块），与红果并列，右上角
+  // 刷新检查上游更新，有新版手动更新。
+  Widget _bundledSectionCard({
+    required String name,
+    required String version,
+    required String id,
+    required String source,
+    required bool installed,
+    required Future<void> Function(bool) setInstalled,
+    required bool enabled,
+  }) => _ModuleCard(
+    name: name,
+    adult: true,
+    version: version,
+    id: id,
+    body: [
+      Text(
+        tr('内置分区源 · {0}', [source]),
+        style: TextStyle(
+          color: Theme.of(context).colorScheme.onSurfaceVariant,
+          fontSize: 12,
+        ),
+      ),
+      Text(tr('短剧 / 漫画 / 动漫三分区之一，源已内置；点右上角刷新检查更新。')),
+    ],
+    actions: [
+      FocusRing(
+        radius: 20,
+        child: FilledButton.tonalIcon(
+          style: _cardButton(
+            Theme.of(context).colorScheme,
+            primary: !installed,
+          ),
+          onPressed: enabled
+              ? () async {
+                  await setInstalled(!installed);
+                  if (mounted) setState(() {});
+                }
+              : null,
+          icon: Icon(
+            installed ? Icons.delete_outline_rounded : Icons.download_rounded,
+          ),
+          label: Text(tr(installed ? '卸载' : '安装')),
+        ),
+      ),
+    ],
+  );
 
   Widget _manualTab() {
     final enabled = _canInstall;
@@ -1881,14 +2105,7 @@ class _InstalledCard extends StatelessWidget {
                 height: 44,
                 child: Align(
                   alignment: Alignment.centerRight,
-                  child: Transform.scale(
-                    scale: 1.3,
-                    child: Switch(
-                      value: enabled,
-                      onChanged: onToggle,
-                      materialTapTargetSize: MaterialTapTargetSize.padded,
-                    ),
-                  ),
+                  child: AppSwitch(value: enabled, onChanged: onToggle),
                 ),
               ),
             ),
@@ -1929,30 +2146,36 @@ class _InstalledCard extends StatelessWidget {
                       child: LayoutBuilder(
                         builder: (context, constraints) {
                           final showIcon = constraints.maxWidth >= 62;
-                          return update != null
+                          final label = Text(
+                            update != null ? tr('更新') : tr('卸载'),
+                            maxLines: 1,
+                            softWrap: false,
+                          );
+                          final style = _cardButton(
+                            colors,
+                            primary: update != null,
+                          );
+                          final onPressed = update != null
+                              ? onUpdate
+                              : onUninstall;
+                          // 窄到不显示图标时用无图标按钮：tonalIcon
+                          // 配 SizedBox.shrink 仍留图标-文字间距，
+                          // 文字被顶偏、左边空得多右边空得少。
+                          return showIcon
                               ? FilledButton.tonalIcon(
-                                  style: _cardButton(colors, primary: true),
-                                  onPressed: onUpdate,
-                                  icon: showIcon
-                                      ? const Icon(Icons.cloud_upload_outlined)
-                                      : const SizedBox.shrink(),
-                                  label: Text(
-                                    tr('更新'),
-                                    maxLines: 1,
-                                    softWrap: false,
+                                  style: style,
+                                  onPressed: onPressed,
+                                  icon: Icon(
+                                    update != null
+                                        ? Icons.cloud_upload_outlined
+                                        : Icons.delete_outline_rounded,
                                   ),
+                                  label: label,
                                 )
-                              : FilledButton.tonalIcon(
-                                  style: _cardButton(colors),
-                                  onPressed: onUninstall,
-                                  icon: showIcon
-                                      ? const Icon(Icons.delete_outline_rounded)
-                                      : const SizedBox.shrink(),
-                                  label: Text(
-                                    tr('卸载'),
-                                    maxLines: 1,
-                                    softWrap: false,
-                                  ),
+                              : FilledButton.tonal(
+                                  style: style,
+                                  onPressed: onPressed,
+                                  child: label,
                                 );
                         },
                       ),
@@ -2700,6 +2923,17 @@ class _Loading extends StatelessWidget {
     padding: EdgeInsets.all(24),
     child: Center(child: CircularProgressIndicator()),
   );
+}
+
+/// 列表项间距标记：[_ModulesPageState._list] 的 separator
+/// 按此值取与下一项的间距，自身不改变子级布局。
+class _Spaced extends StatelessWidget {
+  const _Spaced(this.spacing, this.child);
+  final double spacing;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) => child;
 }
 
 class _Note extends StatelessWidget {

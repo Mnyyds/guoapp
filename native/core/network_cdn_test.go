@@ -295,9 +295,9 @@ func TestCDNTransportFallbackHandlesTLSHandshakeFailures(t *testing.T) {
 	}()
 
 	cases := []struct {
-		name        string
-		hijackAddr  string
-		tlsTimeout  time.Duration
+		name       string
+		hijackAddr string
+		tlsTimeout time.Duration
 	}{
 		{name: "wrong_certificate", hijackAddr: wrongCertServer.Listener.Addr().String()},
 		{name: "non_tls_record_header", hijackAddr: plainHTTPServer.Listener.Addr().String()},

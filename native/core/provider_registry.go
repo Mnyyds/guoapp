@@ -21,9 +21,10 @@ type CoverDecrypt struct {
 	Padding string `json:"padding,omitempty"`
 	Limit   int    `json:"limit,omitempty"`
 
-	block    cipher.Block
-	keyBytes []byte
-	ivBytes  []byte
+	block       cipher.Block
+	keyBytes    []byte
+	altKeyBytes []byte
+	ivBytes     []byte
 }
 
 type CoverDecryptList []CoverDecrypt
@@ -76,6 +77,8 @@ type SourceDescriptor struct {
 	KeepDetailEpisodes bool
 	ContinuousFeed     bool
 	BrowserFingerprint bool
+	CoverHeaders       map[string]string
+	CoverDecrypt       []CoverDecrypt
 	ValidCategory      func(category string) bool
 	Rankings           []RankingBoard
 	SearchCategories   []Category

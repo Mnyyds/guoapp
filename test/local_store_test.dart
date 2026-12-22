@@ -69,6 +69,15 @@ void main() {
   final second = drama('2', title: '新资料');
 
   group('migration', () {
+    test('fresh install has no manga/anime sections by default', () async {
+      final store = await _open();
+      expect(store.mangaSectionInstalled, isFalse);
+      expect(store.animeSectionInstalled, isFalse);
+      await store.setMangaSectionInstalled(true);
+      expect(store.mangaSectionInstalled, isTrue);
+      expect(store.animeSectionInstalled, isFalse);
+    });
+
     test('a v1 snapshot and standalone settings move into files', () async {
       final store = await _open({
         LocalSnapshot.storageKey: _snapshot({
@@ -113,7 +122,16 @@ void main() {
       expect(store.televisionKeyboard, isTrue);
       expect(store.sideBarExpanded, isFalse);
 
-      expect(store.preferences.getKeys(), {'sideBarExpanded', 'plugin_secret'});
+      expect(store.preferences.getKeys(), {
+        'sideBarExpanded',
+        'plugin_secret',
+        'section.manga.installed',
+        'section.anime.installed',
+        'section.defaults.v2',
+      });
+      // 老用户迁移：漫画/动漫分区保持已装，不误删。
+      expect(store.mangaSectionInstalled, isTrue);
+      expect(store.animeSectionInstalled, isTrue);
       final settings = await store.files.read('users/default/settings.json');
       expect(settings, isNot(contains('hideVip')));
       expect(settings, isNot(contains('catalogView')));
@@ -151,7 +169,12 @@ void main() {
       expect(store.watched(first.id)?.episode, 3);
       expect(store.themeMode, 'dark');
       expect(store.autoExport, isTrue);
-      expect(store.preferences.getKeys(), {'plugin_secret'});
+      expect(store.preferences.getKeys(), {
+        'plugin_secret',
+        'section.manga.installed',
+        'section.anime.installed',
+        'section.defaults.v2',
+      });
 
       await store.toggleFavorite(second);
       final restarted = await restartStore(store);

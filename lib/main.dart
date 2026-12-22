@@ -23,8 +23,7 @@ import 'portable_data.dart';
 import 'resource_settings.dart';
 import 'ui/app.dart';
 import 'vpn/subscription_manager.dart';
-import 'ui/sections/section_page.dart'
-    show initSectionCoverCache, preloadAnimeSection, preloadMangaSection;
+import 'ui/sections/section_page.dart' show initSectionCoverCache;
 import 'ui/sections/section_switcher.dart' show preloadCustomBackground;
 import 'ui/player/playback_handle.dart';
 import 'ui/theme/app_theme.dart';
@@ -240,15 +239,8 @@ class _AppBootstrapState extends State<AppBootstrap>
         preferences,
         LocalFiles(Directory(path.join(support.path, 'store'))),
       );
-      // 内容完整靠本地缓存同步恢复（进分区即显示）；网络刷新
-      // 与封面预热延后到动画+淡入结束再跑，不抢动画帧率，
-      // 避免启动动画卡顿。刷新到新数据自动替换。
-      unawaited(
-        Future<void>.delayed(const Duration(milliseconds: 1400), () async {
-          await preloadMangaSection(local).catchError((Object _) {});
-          await preloadAnimeSection(local).catchError((Object _) {});
-        }),
-      );
+      // 动漫/漫画不做开机预加载：没进的模块不拉数据不下封面，
+      // 不耗订阅流量。进分区时靠本地缓存秒显+当场刷新。
       await repository.initialize(
         supportDirectory: support,
         cacheDirectory: cache,

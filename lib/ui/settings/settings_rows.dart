@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../app_scope.dart';
 import '../theme/app_theme.dart';
 import '../widgets/focus_ring.dart';
+import '../widgets/app_switch.dart';
 import '../widgets/group_card.dart';
 
 bool settingsSplit(BuildContext context) =>
@@ -86,7 +87,7 @@ class SwitchTile extends StatelessWidget {
           width: 52,
           child: Align(
             alignment: Alignment.centerRight,
-            child: Switch(value: value, onChanged: onChanged),
+            child: AppSwitch(value: value, onChanged: onChanged),
           ),
         ),
         onTap: onChanged == null ? null : () => onChanged!(!value),
