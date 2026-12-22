@@ -789,7 +789,53 @@ Future<(Uint8List, String?)?> _raceMangaCoverWave(
   return completer.future;
 }
 
-Future<Uint8List?> _loadCoverBytes(String rawUrl, {bool remember = true}) {
+/// 阅读图下载：单路顺序换镜像（已学域名优先），不用封面的
+/// 4 路竞速——阅读页图大，4 路并行抢带宽且封面竞速给正文
+/// 只有 6 秒总超时，慢网大图下到一半被杀，就是「有些页能
+/// 加载、有些一直转圈」。这里改空闲超时：只要还在来数据就
+/// 不断，10 秒没新数据才判死换下一个镜像。
+Future<(Uint8List, String?)?> _downloadReaderBytes(
+  String url,
+  HttpClient client,
+) async {
+  for (final candidate in _mangaCoverCandidates(url).take(6)) {
+    try {
+      final req = await client
+          .getUrl(Uri.parse(candidate))
+          .timeout(const Duration(seconds: 8));
+      req.headers.set(HttpHeaders.refererHeader, 'https://18comic.ink/');
+      req.headers.set(HttpHeaders.acceptHeader, 'image/*');
+      req.headers.set(HttpHeaders.acceptLanguageHeader, 'zh-CN,zh;q=0.9');
+      req.headers.set(HttpHeaders.userAgentHeader, _jmUa);
+      final resp = await req.close().timeout(const Duration(seconds: 8));
+      if (resp.statusCode != 200) {
+        await resp.drain<void>().catchError((_) {});
+        continue;
+      }
+      final builder = BytesBuilder();
+      final started = DateTime.now();
+      await for (final chunk in resp.timeout(const Duration(seconds: 10))) {
+        builder.add(chunk);
+        if (DateTime.now().difference(started) >
+            const Duration(seconds: 90)) {
+          throw TimeoutException('reader image too slow');
+        }
+      }
+      final bytes = builder.takeBytes();
+      if (!_looksLikeImage(bytes)) continue;
+      return (bytes, Uri.tryParse(candidate)?.host);
+    } catch (_) {
+      // 换下一个镜像继续。
+    }
+  }
+  return null;
+}
+
+Future<Uint8List?> _loadCoverBytes(
+  String rawUrl, {
+  bool remember = true,
+  bool reader = false,
+}) {
   final url = _normalizeCoverUrl(rawUrl);
   final key = _mangaCoverKey(rawUrl);
   final hit = _coverBytesCache[key] ?? _coverBytesCache[url];
@@ -815,7 +861,9 @@ Future<Uint8List?> _loadCoverBytes(String rawUrl, {bool remember = true}) {
       // 封面竞速：镜像域名并行试、哪个先回用哪个（此前串行
       // 逐个试，一个死域名等 8 秒、8 个最长拖 64 秒，整页
       // 封面看着全不加载）。带与列表接口一致的 UA/语言头。
-      final got = await _raceMangaCover(url, _mangaClient);
+      final got = reader
+          ? await _downloadReaderBytes(url, _mangaClient)
+          : await _raceMangaCover(url, _mangaClient);
       if (got != null) {
         final (bytes, host) = got;
         if (host != null && _mangaCoverHosts.contains(host)) {
@@ -837,7 +885,9 @@ Future<Uint8List?> _loadCoverBytes(String rawUrl, {bool remember = true}) {
           ..userAgent = _ua
           ..findProxy = (_) => 'PROXY 127.0.0.1:${vpn.port}';
         try {
-          final viaProxy = await _raceMangaCover(url, proxyClient);
+          final viaProxy = reader
+              ? await _downloadReaderBytes(url, proxyClient)
+              : await _raceMangaCover(url, proxyClient);
           if (viaProxy != null) {
             final (bytes, _) = viaProxy;
             if (remember) _rememberCover(key, bytes);
@@ -4206,13 +4256,15 @@ class _ComicReaderPageState extends State<_ComicReaderPage> {
     if (page != _currentPage) {
       setState(() => _currentPage = page);
       _scheduleSave();
-      // 往后预加载 10~15 页窗口，翻到直接出图又不爆内存。
-      final ahead = page + 8;
+      // 从下一页起预加载 12 页窗口，翻到直接出图又不爆内存
+      // （此前从 +8 页才开始预加载，紧挨着的下几页没人提前下，
+      // 滑到就是空白转圈）。
+      final ahead = page + 1;
       if (ahead < _images.length) {
         unawaited(
           _preloadRange(
             ahead,
-            (page + 20).clamp(0, _images.length),
+            (page + 13).clamp(0, _images.length),
             _imgChapter[ahead.clamp(0, _imgChapter.length - 1)],
           ),
         );
@@ -4281,7 +4333,7 @@ class _ComicReaderPageState extends State<_ComicReaderPage> {
         // 首图优先：先只下当前页，1 秒后再预加载后面与下一话，
         // 不抢首图带宽/拼图槽位，点进去直接出图。
         unawaited(_preloadRange(start, start + 1, widget.chapterIndex));
-        Future<void>.delayed(const Duration(seconds: 1), () {
+        Future<void>.delayed(const Duration(milliseconds: 300), () {
           if (_disposed) return;
           unawaited(_preloadChapter(start + 1));
           unawaited(_appendNextChapter());
@@ -4322,7 +4374,8 @@ class _ComicReaderPageState extends State<_ComicReaderPage> {
       }
     }
 
-    await Future.wait([for (var i = 0; i < 3; i++) worker()]);
+    // 并发 2：阅读图大，多路并行互相抢带宽反而每页都慢/超时。
+    await Future.wait([for (var i = 0; i < 2; i++) worker()]);
   }
 
   /// 回到上次看到的页：先按占位高度估跳，再精确对齐该页顶部；
@@ -4695,13 +4748,21 @@ Future<ui.Image> _loadReaderImage(String url, [String photoId = '']) {
   if (hit != null) return hit;
   final future = () async {
     // 阅读图字节不进封面内存缓存（每页几百 KB，160 张会吃掉上百 MB）；
-    // 磁盘缓存照常存，重进读盘。
-    final bytes = await _loadCoverBytes(url, remember: false);
+    // 磁盘缓存照常存，重进读盘。失败退避重试 3 次（此前只试
+    // 一次，失败就永久转圈）。
+    Uint8List? bytes;
+    for (var attempt = 0; attempt < 3 && bytes == null; attempt++) {
+      if (attempt > 0) {
+        await Future<void>.delayed(Duration(milliseconds: 800 * attempt));
+      }
+      bytes = await _loadCoverBytes(url, remember: false, reader: true);
+    }
     if (bytes == null) throw StateError('download failed');
+    final data = bytes;
     return _withReaderComposeSlot(() async {
       // 必须按原图尺寸解码再拼切片：先缩到 1080 宽会把切片边界
       // 一起缩放错位，每条切片差几像素，就是截图里的横线乱码。
-      final codec = await ui.instantiateImageCodec(bytes);
+      final codec = await ui.instantiateImageCodec(data);
       final frame = await codec.getNextFrame();
       final raw = frame.image;
       try {
@@ -4817,6 +4878,7 @@ class _ScrambledImage extends StatefulWidget {
 
 class _ScrambledImageState extends State<_ScrambledImage> {
   ui.Image? _image;
+  Uint8List? _rawBytes;
   bool _failed = false;
 
   @override
@@ -4832,29 +4894,65 @@ class _ScrambledImageState extends State<_ScrambledImage> {
     try {
       final image = await _loadReaderImage(widget.url, widget.photoId);
       if (!mounted) return;
-      setState(() => _image = image);
+      setState(() {
+        _image = image;
+        _failed = false;
+      });
     } catch (_) {
-      if (mounted) setState(() => _failed = true);
+      // 解码/拼图失败时原图兜底（走阅读图下载链换镜像重试）。
+      final bytes = await _loadCoverBytes(
+        widget.url,
+        remember: false,
+        reader: true,
+      );
+      if (!mounted) return;
+      setState(() {
+        _rawBytes = bytes;
+        _failed = bytes == null;
+      });
     }
+  }
+
+  void _retry() {
+    setState(() => _failed = false);
+    unawaited(_load());
   }
 
   @override
   Widget build(BuildContext context) {
     final img = _image;
+    final raw = _rawBytes;
+    if (raw != null) {
+      return Image.memory(raw, fit: BoxFit.fitWidth);
+    }
     if (_failed) {
-      // 兜底也走漫画模块客户端（按勾选分流），不用 Image.network 直连。
-      return FutureBuilder<Uint8List?>(
-        future: _loadCoverBytes(widget.url, remember: false),
-        builder: (context, snapshot) {
-          final bytes = snapshot.data;
-          if (bytes == null) {
-            return const SizedBox(
-              height: 200,
-              child: Center(child: CircularProgressIndicator()),
-            );
-          }
-          return Image.memory(bytes, fit: BoxFit.fitWidth);
-        },
+      // 失败不再无限转圈：显示重试，点一下换域名重新请求。
+      return LayoutBuilder(
+        builder: (context, constraints) => SizedBox(
+          height: constraints.maxWidth * _readerAspectHint,
+          child: ColoredBox(
+            color: Theme.of(context).colorScheme.surfaceContainerHighest,
+            child: Center(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(
+                    Icons.broken_image_outlined,
+                    size: 40,
+                    color: Theme.of(context).colorScheme.outline,
+                  ),
+                  const SizedBox(height: 8),
+                  Text(tr('这一页加载失败')),
+                  const SizedBox(height: 8),
+                  FilledButton.tonal(
+                    onPressed: _retry,
+                    child: Text(tr('点击重试')),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
       );
     }
     if (img == null) {
