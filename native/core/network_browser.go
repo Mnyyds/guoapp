@@ -63,11 +63,34 @@ func (transport *huangguoBrowserTransport) source(address *url.URL) string {
 				return descriptor.ID
 			}
 		}
+		if staticHostsAllow(descriptor.StaticHosts, hostname) {
+			return descriptor.ID
+		}
+		for _, suffix := range descriptor.HostSuffixes {
+			if hostSuffixMatches(suffix, hostname) {
+				return descriptor.ID
+			}
+		}
 		if descriptor.MatchesHost != nil && descriptor.MatchesHost(hostname) {
 			return descriptor.ID
 		}
 	}
 	return ""
+}
+
+// hostSuffixMatches 认 ".suffix"、"*.suffix" 和不带点的 "suffix" 三种写法，
+// 归一化后只匹配子域名，不匹配 suffix 本身。
+func hostSuffixMatches(suffix, hostname string) bool {
+	suffix = strings.ToLower(strings.TrimSuffix(strings.TrimSpace(suffix), "."))
+	suffix = strings.TrimPrefix(suffix, "*")
+	if suffix == "" {
+		return false
+	}
+	if !strings.HasPrefix(suffix, ".") {
+		suffix = "." + suffix
+	}
+	hostname = strings.ToLower(strings.TrimSuffix(strings.TrimSpace(hostname), "."))
+	return len(hostname) > len(suffix) && strings.HasSuffix(hostname, suffix)
 }
 
 func (transport *huangguoBrowserTransport) createClient(proxy string) (browserHTTPClient, error) {
@@ -158,9 +181,32 @@ func huangguoBrowserHeaders(request *http.Request) fhttp.Header {
 	if referer := request.Header.Get("Referer"); referer == "" {
 		headers["sec-fetch-site"] = []string{"none"}
 	} else if parsed, err := url.Parse(referer); err == nil && !strings.EqualFold(parsed.Host, request.URL.Host) {
-		headers["sec-fetch-site"] = []string{"cross-site"}
+		if sameSiteHost(parsed.Hostname(), request.URL.Hostname()) {
+			headers["sec-fetch-site"] = []string{"same-site"}
+		} else {
+			headers["sec-fetch-site"] = []string{"cross-site"}
+		}
 	}
 	return headers
+}
+
+// sameSiteHost 粗判同站：一方是另一方的子域名，或共享最后两段域名。
+// 只用于 sec-fetch-site 取值，和真实浏览器一致即可，不做公uffix表判定。
+func sameSiteHost(a, b string) bool {
+	a = strings.ToLower(strings.TrimSuffix(a, "."))
+	b = strings.ToLower(strings.TrimSuffix(b, "."))
+	if a == "" || b == "" {
+		return false
+	}
+	if strings.HasSuffix(a, "."+b) || strings.HasSuffix(b, "."+a) {
+		return true
+	}
+	partsA, partsB := strings.Split(a, "."), strings.Split(b, ".")
+	if len(partsA) < 2 || len(partsB) < 2 {
+		return false
+	}
+	return partsA[len(partsA)-2] == partsB[len(partsB)-2] &&
+		partsA[len(partsA)-1] == partsB[len(partsB)-1]
 }
 
 func standardBrowserHeaders(headers fhttp.Header) http.Header {

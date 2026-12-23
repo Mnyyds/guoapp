@@ -1,10 +1,17 @@
-# 小果影视 2.4.0（二改）
+# 小果影视 2.4.1（二改）
 
 ## 介绍视频
 
 <a href="docs/xiaoguo-intro.mp4"><img src="docs/xiaoguo-intro.gif" alt="小果影视介绍视频" width="100%"></a>
 
 点击动图看带背景音乐的完整视频。
+
+## 2.4.1 更新
+
+- **指纹认 hosts 通配**：浏览器指纹匹配一并认 StaticHosts / HostSuffixes 通配，CDN 域名只写在 hosts 里也走指纹，节点轮换不用逐个加 aliases
+- **媒体 headers 合并**：模块媒体 headers 里的 User-Agent/Referer/Origin/Cookie 合并进 credentials，不再被忽略，已有值不覆盖
+- **sec-fetch 修正**：同站子域名请求 sec-fetch-site 报 same-site，和真实浏览器一致
+- **KanAV 说明**：KanAV 播不了是模块漏了 sign.php 签名步骤，模块已修 1.0.5，更新模块即可，App 无需改动
 
 ## 2.4.0 更新
 
@@ -62,5 +69,5 @@ Han1meViewer 排版、顶部随机轮播、最新里番播放量/时长/作者/�
 
 ## 下载
 
-下载：[v2.4.0 Release](https://github.com/Mnyyds/guoapp/releases/tag/v2.4.0)，附件 `guoapp-2.4.0-2379.apk`（约 67 MB，arm64）。同签名可覆盖升级保留数据。
-SHA256: `7f47c04b52fc331b2e8fcea3ecce20549cb74df047eaf58117f13a8abde8008b`
+下载：[v2.4.1 Release](https://github.com/Mnyyds/guoapp/releases/tag/v2.4.1)，附件 `guoapp-2.4.1.apk`（约 67 MB，arm64）。同签名可覆盖升级保留数据。
+SHA256: `06a2954fe30cf892ec5582b427ca3d8d24ac8bf61bf44aeb363eb39aec79c6e6`

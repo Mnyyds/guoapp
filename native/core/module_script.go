@@ -137,15 +137,16 @@ type jsCredentials struct {
 }
 
 type jsMedia struct {
-	Credentials *jsCredentials `json:"credentials"`
-	URL         string         `json:"url"`
-	Referer     string         `json:"referer"`
-	Playlist    string         `json:"playlist"`
-	HLSKey      []byte         `json:"hlsKey"`
-	CENCKey     []byte         `json:"cencKey"`
-	Quality     int            `json:"quality"`
-	DurationMS  int64          `json:"durationMs"`
-	Variants    []jsMedia      `json:"variants"`
+	Credentials *jsCredentials    `json:"credentials"`
+	Headers     map[string]string `json:"headers"`
+	URL         string            `json:"url"`
+	Referer     string            `json:"referer"`
+	Playlist    string            `json:"playlist"`
+	HLSKey      []byte            `json:"hlsKey"`
+	CENCKey     []byte            `json:"cencKey"`
+	Quality     int               `json:"quality"`
+	DurationMS  int64             `json:"durationMs"`
+	Variants    []jsMedia         `json:"variants"`
 }
 
 func (media jsMedia) providerMedia() ProviderMedia {
@@ -158,10 +159,51 @@ func (media jsMedia) providerMedia() ProviderMedia {
 			converted.Credentials.Expires = time.UnixMilli(credentials.ExpiresMS)
 		}
 	}
+	mergeMediaHeaders(&converted, media.Headers)
 	for _, variant := range media.Variants {
 		converted.Variants = append(converted.Variants, variant.providerMedia())
 	}
 	return converted
+}
+
+// mergeMediaHeaders 把模块在 headers 里声明的 User-Agent/Referer/Origin/Cookie
+// 合并进 credentials（宿主只认 credentials）。已有值不覆盖；写入的是拷贝，
+// 不回写模块传进来的 credentials，避免副作用。
+func mergeMediaHeaders(converted *ProviderMedia, headers map[string]string) {
+	if len(headers) == 0 {
+		return
+	}
+	merged := MediaCredentials{}
+	if converted.Credentials != nil {
+		merged = *converted.Credentials
+	}
+	changed := converted.Credentials != nil
+	for key, value := range headers {
+		if value = strings.TrimSpace(value); value == "" {
+			continue
+		}
+		switch strings.ToLower(strings.TrimSpace(key)) {
+		case "user-agent":
+			if merged.UserAgent == "" {
+				merged.UserAgent, changed = value, true
+			}
+		case "referer":
+			if merged.Referer == "" {
+				merged.Referer, changed = value, true
+			}
+		case "origin":
+			if merged.Origin == "" {
+				merged.Origin, changed = value, true
+			}
+		case "cookie":
+			if merged.Cookie == "" {
+				merged.Cookie, changed = value, true
+			}
+		}
+	}
+	if changed {
+		converted.Credentials = &merged
+	}
 }
 
 func moduleMedia(media ProviderMedia) jsMedia {

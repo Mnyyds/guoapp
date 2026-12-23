@@ -681,3 +681,34 @@ module.exports = {
 		t.Fatal("nativeCatalog unexpectedly accepted discover-only category during search")
 	}
 }
+
+func TestProviderMediaMergesHeadersIntoCredentials(t *testing.T) {
+	original := &jsCredentials{Referer: "https://keep.example/"}
+	media := jsMedia{
+		URL:         "https://cdn.example.invalid/v.m3u8",
+		Credentials: original,
+		Headers: map[string]string{
+			"User-Agent": "UA-1", "referer": "https://other.example/",
+			"Origin": "https://origin.example", "Cookie": "a=b", "X-Other": "drop",
+		},
+	}
+	converted := media.providerMedia()
+	if converted.Credentials == nil {
+		t.Fatal("credentials nil after header merge")
+	}
+	if converted.Credentials.UserAgent != "UA-1" || converted.Credentials.Referer != "https://keep.example/" ||
+		converted.Credentials.Origin != "https://origin.example" || converted.Credentials.Cookie != "a=b" {
+		t.Fatalf("merged credentials = %+v", converted.Credentials)
+	}
+	if original.UserAgent != "" || original.Cookie != "" {
+		t.Fatalf("original credentials mutated: %+v", original)
+	}
+	// 无 credentials 时 headers 也能建出 credentials；无 headers 时保持 nil。
+	only := jsMedia{Headers: map[string]string{"user-agent": "UA-2"}}.providerMedia()
+	if only.Credentials == nil || only.Credentials.UserAgent != "UA-2" {
+		t.Fatalf("headers-only credentials = %+v", only.Credentials)
+	}
+	if none := (jsMedia{}).providerMedia(); none.Credentials != nil {
+		t.Fatalf("empty media credentials = %+v, want nil", none.Credentials)
+	}
+}
