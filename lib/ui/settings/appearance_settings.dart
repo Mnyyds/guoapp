@@ -15,7 +15,6 @@ import '../../theme_color.dart';
 import '../app_scope.dart';
 import '../sections/section_switcher.dart';
 import '../shell/navigation_dock.dart';
-import '../theme/motion.dart';
 import '../widgets/app_switch.dart';
 import '../widgets/slider_tile.dart';
 import '../theme/app_theme.dart';
@@ -545,48 +544,45 @@ class _DockSectionState extends State<_DockSection> {
         _save(prefs.copyWith(material: material));
       },
     );
-
     const gap = 8.0;
-    return LayoutBuilder(
-      builder: (context, constraints) => TweenAnimationBuilder<double>(
-        tween: Tween(end: floating ? 1.0 : 0.0),
-        duration: Motion.of(context, const Duration(milliseconds: 200)),
-        curve: Curves.easeOutCubic,
-        builder: (context, visibility, child) => Row(
+    return Column(
+      children: [
+        Row(
           children: [
             Expanded(child: option(DockMaterial.solid, tr('纯色'))),
             const SizedBox(width: gap),
             Expanded(child: option(DockMaterial.frosted, tr('磨砂'))),
-            if (visibility > 0)
-              ClipRect(
-                child: Align(
-                  widthFactor: visibility,
-                  alignment: AlignmentDirectional.centerStart,
-                  child: Opacity(opacity: visibility, child: child),
-                ),
-              ),
-          ],
-        ),
-        child: IgnorePointer(
-          ignoring: !floating,
-          child: ExcludeFocus(
-            excluding: !floating,
-            child: Padding(
-              padding: const EdgeInsetsDirectional.only(start: gap),
-              child: SizedBox(
-                width: (constraints.maxWidth - 2 * gap) / 3,
+            if (floating) ...[
+              const SizedBox(width: gap),
+              Expanded(
                 child: option(DockMaterial.liquidGlass, tr('液态玻璃')),
               ),
-            ),
-          ),
+            ],
+          ],
         ),
-      ),
+        if (floating) ...[
+          const SizedBox(height: gap),
+          Row(
+            children: [
+              Expanded(child: option(DockMaterial.clearGlass, tr('清透玻璃'))),
+              const SizedBox(width: gap),
+              Expanded(
+                child: option(DockMaterial.particleDots, tr('点阵粒子')),
+              ),
+              const Spacer(),
+            ],
+          ),
+        ],
+      ],
     );
   }
 
   @override
   Widget build(BuildContext context) {
     final prefs = widget.store.dockPreferences;
+    if (_draftOpacity != null && (_draftOpacity! - prefs.opacity).abs() < .001) {
+      _draftOpacity = null;
+    }
     final previewPrefs = _draftOpacity == null
         ? prefs
         : prefs.withOpacity(_draftOpacity!);
@@ -663,7 +659,7 @@ class _DockSectionState extends State<_DockSection> {
           max: dockOpacityMax,
           divisions: 80,
           label: (value) => '${(value * 100).round()}%',
-          onPreview: (value) => setState(() => _draftOpacity = value),
+          onPreview: (value) => setState(() => _draftOpacity = value ?? _draftOpacity),
           onChanged: (value) => _save(prefs.withOpacity(value)),
         ),
         SwitchTile(

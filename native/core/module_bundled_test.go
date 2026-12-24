@@ -127,3 +127,56 @@ func TestNewerModuleVersion(t *testing.T) {
 		}
 	}
 }
+
+// 老用户已装旧版红果（如 1.0.18-DQ）且没有播种记录时，
+// 随包的「推荐」红果 1.0.1 版本号更低也必须覆盖生效；
+// 播种之后手动安装的更新版不能被内置降级。
+func TestBundledModuleOverridesLegacyInstallOnce(t *testing.T) {
+	example := filepath.Join("..", "module_example", "jsexample")
+	manifest, err := os.ReadFile(filepath.Join(example, moduleManifest))
+	if err != nil {
+		t.Fatal(err)
+	}
+	code, err := os.ReadFile(filepath.Join(example, moduleEntry))
+	if err != nil {
+		t.Fatal(err)
+	}
+	withVersion := func(version string) []byte {
+		return []byte(strings.Replace(string(manifest), `"version": "1.0.0"`, `"version": "`+version+`"`, 1))
+	}
+	previous := bundledModules
+	bundledModules = fstest.MapFS{
+		"jsexample/" + moduleManifest: {Data: withVersion("1.0.1")},
+		"jsexample/" + moduleEntry:    {Data: code},
+	}
+	t.Cleanup(func() { bundledModules = previous })
+
+	d := &Downloader{cfg: Config{dataDir: t.TempDir()}}
+	installedVersion := func() string {
+		module, err := readModule(filepath.Join(d.moduleRoot(), "jsexample"))
+		if err != nil {
+			return ""
+		}
+		return module.manifest.Version
+	}
+	write := func(version string) {
+		loadedModules.Lock()
+		defer loadedModules.Unlock()
+		if err := d.writeModuleLocked("jsexample", withVersion(version), code); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// 老用户：已装 1.0.18-DQ，无播种记录，内置 1.0.1 必须覆盖。
+	write("1.0.18-DQ")
+	d.loadModules()
+	if installedVersion() != "1.0.1" {
+		t.Fatalf("legacy install not overridden by bundled, got %q", installedVersion())
+	}
+	// 播种后手动装更新版，重启不能被内置降级。
+	write("2.0.0")
+	d.loadModules()
+	if installedVersion() != "2.0.0" {
+		t.Fatalf("manual newer install downgraded to %q", installedVersion())
+	}
+}

@@ -1,7 +1,9 @@
 package core
 
 import (
+	"crypto/sha256"
 	"embed"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io/fs"
@@ -15,6 +17,13 @@ import (
 )
 
 const bundledRemovedFile = ".bundled-removed.json"
+
+// 记录上次播种的内置模块内容指纹。内置模块随 App 更新时（指纹变化）
+// 必须覆盖已安装的旧副本——哪怕新版版本号更低（如红果定版改名
+// 「推荐」红果 1.0.1，低于旧的 1.0.18-DQ/1.0.23），只比版本号
+// 会让老用户一直用旧模块。无记录的老用户同样覆盖一次并补记录；
+// 播种之后用户手动安装的更新版不再被内置降级。
+const bundledSeededFile = ".bundled-seeded.json"
 
 //go:embed all:bundled
 var embeddedModules embed.FS
@@ -76,18 +85,65 @@ func (d *Downloader) installBundledModulesLocked() {
 		d.recordModuleFailure("", err)
 	}
 	removed := d.removedBundledModules()
+	seeded := d.seededBundledModules()
+	seededChanged := false
 	for id, module := range modules {
 		if removed[id] {
 			continue
 		}
-		if installed, err := readModuleManifest(filepath.Join(d.moduleRoot(), id)); err == nil &&
+		fingerprint := bundledFingerprint(module)
+		installed, err := readModuleManifest(filepath.Join(d.moduleRoot(), id))
+		// 内置内容与上次播种不同（App 更新了内置模块，或老用户
+		// 还没有播种记录）：以随包版本为准覆盖一次，不比版本号。
+		// 指纹相同则沿用旧规则：只升级比已安装更新的内置版本，
+		// 用户手动安装的更新版保留。
+		if err == nil && seeded[id] == fingerprint &&
 			!newerModuleVersion(module.manifest.Version, installed.manifest.Version) {
 			continue
 		}
 		if err := d.writeModuleLocked(id, module.raw, module.code); err != nil {
 			d.recordModuleFailure(id, err)
+			continue
+		}
+		if seeded[id] != fingerprint {
+			seeded[id] = fingerprint
+			seededChanged = true
 		}
 	}
+	if seededChanged {
+		if err := d.saveSeededBundledModules(seeded); err != nil {
+			d.recordModuleFailure("", err)
+		}
+	}
+}
+
+func bundledFingerprint(module bundledModule) string {
+	hash := sha256.New()
+	hash.Write(module.raw)
+	hash.Write([]byte{0})
+	hash.Write(module.code)
+	return hex.EncodeToString(hash.Sum(nil))
+}
+
+func (d *Downloader) seededBundledModules() map[string]string {
+	seeded := map[string]string{}
+	raw, err := os.ReadFile(filepath.Join(d.moduleRoot(), bundledSeededFile))
+	if err != nil {
+		return seeded
+	}
+	_ = json.Unmarshal(raw, &seeded)
+	return seeded
+}
+
+func (d *Downloader) saveSeededBundledModules(seeded map[string]string) error {
+	raw, err := json.Marshal(seeded)
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(d.moduleRoot(), 0o700); err != nil {
+		return err
+	}
+	return os.WriteFile(filepath.Join(d.moduleRoot(), bundledSeededFile), raw, 0o600)
 }
 
 func (d *Downloader) removedBundledModules() map[string]bool {

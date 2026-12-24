@@ -50,7 +50,9 @@ class NavigationDock extends StatefulWidget {
 class _NavigationDockState extends State<NavigationDock>
     with SingleTickerProviderStateMixin {
   static const _inset = 4.0;
-  bool get _isLiquid => widget.preferences.material == DockMaterial.liquidGlass;
+  bool get _isLiquid =>
+      widget.preferences.material != DockMaterial.solid &&
+      widget.preferences.material != DockMaterial.frosted;
   late final _motion = DockMotion(this, widget.selectedIndex, liquid: _isLiquid)
     ..addListener(_syncHighlight);
   late int _highlighted = widget.selectedIndex;
@@ -482,7 +484,13 @@ class _DockButtonState extends State<_DockButton> {
                 mainAxisAlignment: MainAxisAlignment.center,
                 spacing: 1,
                 children: [
-                  TweenAnimationBuilder<Color?>(
+                  AnimatedScale(
+                    scale: widget.active ? 1.18 : 1,
+                    duration: const Duration(milliseconds: 380),
+                    curve: Curves.easeOutBack,
+                    child: Transform.translate(
+                      offset: Offset(0, widget.active ? -2 : 0),
+                      child: TweenAnimationBuilder<Color?>(
                     duration: duration,
                     tween: ColorTween(end: color),
                     builder: (context, value, child) => IconTheme(
@@ -493,9 +501,11 @@ class _DockButtonState extends State<_DockButton> {
                       ),
                       child: child!,
                     ),
-                    child: widget.active
-                        ? item.selectedIcon ?? item.icon
-                        : item.icon,
+                        child: widget.active
+                            ? item.selectedIcon ?? item.icon
+                            : item.icon,
+                      ),
+                    ),
                   ),
                   Flexible(
                     child: AnimatedDefaultTextStyle(

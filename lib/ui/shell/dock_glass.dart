@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'dart:math' as math;
 import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
@@ -43,7 +44,12 @@ class DockGlass extends StatefulWidget {
   State<DockGlass> createState() => _DockGlassState();
 }
 
-class _DockGlassState extends State<DockGlass> {
+class _DockGlassState extends State<DockGlass>
+    with SingleTickerProviderStateMixin {
+  late final _dots = AnimationController(
+    vsync: this,
+    duration: const Duration(seconds: 4),
+  );
   static Future<ui.FragmentProgram>? _programCache;
   // 已加载的 program 全进程复用：底栏 State 重建时同步拿到 shader，
   // 不再先画一帧磨砂兜底、下一帧切液态玻璃（背景闪变来源之一）。
@@ -88,13 +94,20 @@ class _DockGlassState extends State<DockGlass> {
       _lens = _GlassPass(program);
     }
     _ensureShaderLoaded();
+    if (widget.material == DockMaterial.particleDots) _dots.repeat();
   }
 
   @override
   void didUpdateWidget(DockGlass oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (widget.material != oldWidget.material) {
-      if (widget.material == DockMaterial.liquidGlass) {
+      if (widget.material == DockMaterial.particleDots) {
+        _dots.repeat();
+      } else {
+        _dots.stop();
+      }
+      if (widget.material == DockMaterial.liquidGlass ||
+          widget.material == DockMaterial.particleDots) {
         _ensureShaderLoaded();
       } else if (_pointer != Offset.zero) {
         _pointer = Offset.zero;
@@ -103,7 +116,8 @@ class _DockGlassState extends State<DockGlass> {
   }
 
   void _ensureShaderLoaded() {
-    if (widget.material != DockMaterial.liquidGlass ||
+    if ((widget.material != DockMaterial.liquidGlass &&
+            widget.material != DockMaterial.particleDots) ||
         _base != null ||
         _loading ||
         !ui.ImageFilter.isShaderFilterSupported) {
@@ -131,6 +145,7 @@ class _DockGlassState extends State<DockGlass> {
 
   @override
   void dispose() {
+    _dots.dispose();
     _base?.dispose();
     _lens?.dispose();
     super.dispose();
@@ -218,6 +233,41 @@ class _DockGlassState extends State<DockGlass> {
             ),
         ],
       ),
+      // G1 清透玻璃：轻模糊、高透、亮边，背景几乎原样透过来。
+      // 点阵粒子：深色玻璃底，选中处小粒子涟漪（见下方 overlay）。
+      DockMaterial.particleDots => Stack(
+        fit: StackFit.expand,
+        children: [
+          ColoredBox(
+            color: contrast
+                ? colors.surface
+                : tint.withValues(alpha: opacity * (dark ? .5 : .22)),
+          ),
+          if (glass)
+            refract(lens: false)
+          else
+            BackdropFilter(
+              enabled: !contrast && opacity < .995,
+              filter: _frost,
+              child: const SizedBox.expand(),
+            ),
+        ],
+      ),
+      DockMaterial.clearGlass => Stack(
+        fit: StackFit.expand,
+        children: [
+          ColoredBox(
+            color: contrast
+                ? colors.surface
+                : tint.withValues(alpha: opacity * .35),
+          ),
+          BackdropFilter(
+            enabled: !contrast,
+            filter: _frost,
+            child: const SizedBox.expand(),
+          ),
+        ],
+      ),
     };
 
     final borderColor = switch ((dark, widget.material)) {
@@ -232,26 +282,67 @@ class _DockGlassState extends State<DockGlass> {
         background,
         Positioned.fromRect(
           rect: widget.selection,
-          child: DecoratedBox(
-            decoration: ShapeDecoration(
-              color: colors.onSurface.withValues(
-                alpha: contrast ? .15 : (dark ? .16 : .12) * (1 - lift),
+          child: switch (widget.material) {
+            DockMaterial.particleDots when !contrast => const SizedBox.expand(),
+            DockMaterial.clearGlass when !contrast => DecoratedBox(
+              decoration: ShapeDecoration(
+                color: Colors.white.withValues(alpha: dark ? .22 : .45),
+                shape: StadiumBorder(
+                  side: BorderSide(
+                    color: Colors.white.withValues(alpha: .8),
+                    width: .8,
+                  ),
+                ),
+                shadows: [
+                  BoxShadow(
+                    color: Colors.black.withValues(alpha: .12),
+                    blurRadius: 10,
+                    offset: const Offset(0, 4),
+                  ),
+                ],
               ),
-              shape: StadiumBorder(
-                side: contrast
-                    ? BorderSide(color: colors.onSurface, width: 2)
-                    : BorderSide.none,
+            ),
+            _ => DecoratedBox(
+              decoration: ShapeDecoration(
+                color: colors.onSurface.withValues(
+                  alpha: contrast ? .15 : (dark ? .16 : .12) * (1 - lift),
+                ),
+                shape: StadiumBorder(
+                  side: contrast
+                      ? BorderSide(color: colors.onSurface, width: 2)
+                      : BorderSide.none,
+                ),
+              ),
+            ),
+          },
+        ),
+        if (widget.material == DockMaterial.particleDots && !contrast)
+          Positioned.fill(
+            child: IgnorePointer(
+              child: AnimatedBuilder(
+                animation: _dots,
+                builder: (context, _) => CustomPaint(
+                  painter: _ParticleDotsPainter(
+                    center: widget.selection.center,
+                    pitch: widget.selection.width,
+                    phase: _dots.value * math.pi * 2,
+                    color: colors.primary,
+                    dark: dark,
+                  ),
+                ),
               ),
             ),
           ),
-        ),
         RepaintBoundary(child: widget.child),
         if (!glass)
           IgnorePointer(
             child: DecoratedBox(
               decoration: ShapeDecoration(
                 shape: StadiumBorder(
-                  side: BorderSide(color: borderColor, width: .5),
+                  side: BorderSide(
+                    color: borderColor,
+                    width: .5,
+                  ),
                 ),
               ),
             ),
@@ -278,7 +369,9 @@ class _DockGlassState extends State<DockGlass> {
       fit: StackFit.expand,
       children: [
         shell,
-        if (lift > .001 && !contrast)
+        if (lift > .001 &&
+            !contrast &&
+            widget.material == DockMaterial.liquidGlass)
           Positioned.fromRect(
             rect: widget.lens,
             child: IgnorePointer(
@@ -327,13 +420,16 @@ class _DockGlassState extends State<DockGlass> {
     // 只看材质设置+高对比+shader 是否就绪；TickerMode/减少动画
     // 不再参与判定，调完什么样就一直什么样，不闪。
     final glass =
-        widget.material == DockMaterial.liquidGlass &&
+        (widget.material == DockMaterial.liquidGlass ||
+            widget.material == DockMaterial.particleDots) &&
         !contrast &&
         _base != null;
     final opacity = widget.opacity.clamp(dockOpacityMin, dockOpacityMax);
-    final lift = widget.material == DockMaterial.liquidGlass
-        ? widget.lift.clamp(0.0, 1.0)
-        : 0.0;
+    final lift =
+        widget.material == DockMaterial.solid ||
+            widget.material == DockMaterial.frosted
+        ? 0.0
+        : widget.lift.clamp(0.0, 1.0);
     final ratio = MediaQuery.devicePixelRatioOf(context);
 
     // 导航背景固定只按设置：转场中也不停用液态玻璃/磨砂
@@ -483,4 +579,98 @@ class _Refraction implements ImageFilterConfig {
     // 4 点柔化采样，视觉差别可忽略。
     return ui.ImageFilter.shader(shader);
   }
+}
+
+// 视频同款点阵粒子：细密小点、两圈持续涟漪、中心无圆圈感，
+// 底边主题色柔光圆形扩散到顶部、往上越浅，颜色随 App 主题。
+class _ParticleDotsPainter extends CustomPainter {
+  const _ParticleDotsPainter({
+    required this.center,
+    required this.pitch,
+    required this.phase,
+    required this.color,
+    required this.dark,
+  });
+  final Offset center;
+  final double pitch;
+  final double phase;
+  final Color color;
+  final bool dark;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final light = Color.lerp(color, Colors.white, dark ? .45 : .15)!;
+    // 底边柔光：圆形扩散、模糊化开，不成三角形，范围收在选中段。
+    canvas.save();
+    canvas.translate(center.dx, size.height + 4);
+    canvas.scale(1.05, 1);
+    final glowRect = Rect.fromCircle(
+      center: Offset.zero,
+      radius: pitch * 1.35,
+    );
+    canvas.drawCircle(
+      Offset.zero,
+      pitch * 1.35,
+      Paint()
+        ..shader = RadialGradient(
+          colors: [
+            light.withValues(alpha: .70),
+            color.withValues(alpha: .48),
+            color.withValues(alpha: .24),
+            color.withValues(alpha: 0),
+          ],
+          stops: const [0, .35, .65, 1],
+        ).createShader(glowRect)
+        ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 12),
+    );
+    canvas.restore();
+
+    final radius = pitch * 0.66;
+    const step = 4.5;
+    final paint = Paint();
+    final t = phase * 2.165; // 与预览 t*3.4 同速（控制器 4 秒一圈）
+    // 只遍历选中圈范围，不全栏扫描，保 120Hz 流畅。
+    final x0 = math.max(step / 2, center.dx - radius);
+    final x1 = math.min(size.width, center.dx + radius);
+    final y0 = math.max(step / 2, center.dy - 2 - radius);
+    final y1 = math.min(size.height, center.dy - 2 + radius);
+    for (var x = x0; x < x1; x += step) {
+      for (var y = y0; y < y1; y += step) {
+        final dx = x - center.dx;
+        final dy = y - (center.dy - 2);
+        final d = math.sqrt(dx * dx + dy * dy) / radius;
+        if (d >= 1) continue;
+        final fall = math.pow(1 - d * d, .85).toDouble();
+        final amp = math.min(1.0, d * 2.6); // 中心压平，无圆圈边
+        final ripple =
+            .62 +
+            .38 *
+                amp *
+                math
+                    .pow(.5 + .5 * math.sin(d * 12.6 - t), 2.4)
+                    .toDouble(); // 两圈持续涟漪
+        final shade = .72 + .28 * (y / size.height); // 往上越浅
+        final a = ripple * fall * shade * 1.05;
+        if (a < .04) continue;
+        // 点固定白色不随主题；只有底边柔光随主题色。
+        // 浅色底上给白点一层淡淡的蓝灰影，不然看不见。
+        if (!dark) {
+          paint.color = const Color(
+            0xff5b7aa8,
+          ).withValues(alpha: a.clamp(0.0, 1.0) * .55);
+          canvas.drawCircle(Offset(x, y + .6), .55 + a * .75, paint);
+        }
+        paint.color = Colors.white.withValues(alpha: a.clamp(0.0, 1.0));
+        canvas.drawCircle(Offset(x, y), .55 + a * .75, paint);
+      }
+    }
+  }
+
+  @override
+  bool shouldRepaint(_ParticleDotsPainter old) =>
+      old.center != center ||
+      old.pitch != pitch ||
+      old.phase != phase ||
+      old.color != color ||
+      old.dark != dark;
 }

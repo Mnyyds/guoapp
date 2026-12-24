@@ -1,10 +1,15 @@
-# 小果影视 2.4.1（二改）
+# 小果影视 2.4.2（二改）
 
 ## 介绍视频
 
 <a href="docs/xiaoguo-intro.mp4"><img src="docs/xiaoguo-intro.gif" alt="小果影视介绍视频" width="100%"></a>
 
 点击动图看带背景音乐的完整视频。
+
+## 2.4.2 更新
+
+- 底栏新增清透玻璃、点阵粒子两种材质，设置里可自选。
+- 修复点阵材质冷启动时折射异常。
 
 ## 2.4.1 更新
 
@@ -69,5 +74,5 @@ Han1meViewer 排版、顶部随机轮播、最新里番播放量/时长/作者/�
 
 ## 下载
 
-下载：[v2.4.1 Release](https://github.com/Mnyyds/guoapp/releases/tag/v2.4.1)，附件 `guoapp-2.4.1.apk`（约 67 MB，arm64）。同签名可覆盖升级保留数据。
-SHA256: `06a2954fe30cf892ec5582b427ca3d8d24ac8bf61bf44aeb363eb39aec79c6e6`
+下载：[v2.4.2 Release](https://github.com/Mnyyds/guoapp/releases/tag/v2.4.2)，附件 `guoapp-2.4.2.apk`（约 67 MB，arm64）。同签名可覆盖升级保留数据。
+SHA256: `9bc7ad0750054bc1a9b745abcaec985c371e0abde15ede35db43df8ca23adbe3`

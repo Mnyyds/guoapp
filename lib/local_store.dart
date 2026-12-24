@@ -1125,8 +1125,12 @@ class LocalStore extends ChangeNotifier {
     await preferences.setBool('sideBarExpanded', value);
     _notify();
   });
-  Future<void> setDockPreferences(DockPreferences value) =>
-      _queue(() => _saveSettings({..._settings, 'dock': value.toJson()}));
+  Future<void> setDockPreferences(DockPreferences value) {
+    _cachedDock = value;
+    _settings = {..._settings, 'dock': value.toJson()};
+    _notify();
+    return _queue(() => _saveSettings(_settings));
+  }
 
   Future<void> setPageAnimation(PageAnimation value) => _queue(() async {
     await preferences.setString('pageAnimation', value.name);

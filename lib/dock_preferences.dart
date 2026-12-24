@@ -1,12 +1,14 @@
 enum DockStyle { floating, classic }
 
-enum DockMaterial { solid, frosted, liquidGlass }
+enum DockMaterial { solid, frosted, liquidGlass, clearGlass, particleDots }
 
 const dockOpacityMin = 0.2;
 const dockOpacityMax = 1.0;
 const dockDefaultSolidOpacity = 1.0;
 const dockDefaultFrostedOpacity = 0.72;
 const dockDefaultLiquidGlassOpacity = 0.70;
+const dockDefaultClearGlassOpacity = 0.45;
+const dockDefaultParticleDotsOpacity = 0.70;
 
 class DockPreferences {
   const DockPreferences({
@@ -17,9 +19,13 @@ class DockPreferences {
     this.solidOpacity = dockDefaultSolidOpacity,
     this.frostedOpacity = dockDefaultFrostedOpacity,
     this.liquidGlassOpacity = dockDefaultLiquidGlassOpacity,
-  }) : classicMaterial = classicMaterial == DockMaterial.liquidGlass
-           ? DockMaterial.frosted
-           : classicMaterial;
+    this.clearGlassOpacity = dockDefaultClearGlassOpacity,
+    this.particleDotsOpacity = dockDefaultParticleDotsOpacity,
+  }) : classicMaterial =
+           classicMaterial == DockMaterial.solid ||
+                   classicMaterial == DockMaterial.frosted
+               ? classicMaterial
+               : DockMaterial.frosted;
 
   final DockStyle style;
   final DockMaterial floatingMaterial;
@@ -28,11 +34,15 @@ class DockPreferences {
   final double solidOpacity;
   final double frostedOpacity;
   final double liquidGlassOpacity;
+  final double clearGlassOpacity;
+  final double particleDotsOpacity;
 
   double opacityFor(DockMaterial target) => switch (target) {
     DockMaterial.solid => solidOpacity,
     DockMaterial.frosted => frostedOpacity,
     DockMaterial.liquidGlass => liquidGlassOpacity,
+    DockMaterial.clearGlass => clearGlassOpacity,
+    DockMaterial.particleDots => particleDotsOpacity,
   };
 
   DockMaterial get material =>
@@ -58,6 +68,8 @@ class DockPreferences {
       DockMaterial.solid => copyWith(solidOpacity: next),
       DockMaterial.frosted => copyWith(frostedOpacity: next),
       DockMaterial.liquidGlass => copyWith(liquidGlassOpacity: next),
+      DockMaterial.clearGlass => copyWith(clearGlassOpacity: next),
+      DockMaterial.particleDots => copyWith(particleDotsOpacity: next),
     };
   }
 
@@ -68,6 +80,8 @@ class DockPreferences {
     double? solidOpacity,
     double? frostedOpacity,
     double? liquidGlassOpacity,
+    double? clearGlassOpacity,
+    double? particleDotsOpacity,
   }) => DockPreferences(
     style: style ?? this.style,
     floatingMaterial: (style ?? this.style) == DockStyle.floating
@@ -86,6 +100,12 @@ class DockPreferences {
     liquidGlassOpacity: liquidGlassOpacity == null
         ? this.liquidGlassOpacity
         : _clampOpacity(liquidGlassOpacity),
+    clearGlassOpacity: clearGlassOpacity == null
+        ? this.clearGlassOpacity
+        : _clampOpacity(clearGlassOpacity),
+    particleDotsOpacity: particleDotsOpacity == null
+        ? this.particleDotsOpacity
+        : _clampOpacity(particleDotsOpacity),
   );
 
   factory DockPreferences.fromJson(Map<String, dynamic> json) {
@@ -116,6 +136,14 @@ class DockPreferences {
         json['liquidGlassOpacity'],
         dockDefaultLiquidGlassOpacity,
       ),
+      clearGlassOpacity: _readOpacity(
+        json['clearGlassOpacity'],
+        dockDefaultClearGlassOpacity,
+      ),
+      particleDotsOpacity: _readOpacity(
+        json['particleDotsOpacity'],
+        dockDefaultParticleDotsOpacity,
+      ),
     );
   }
 
@@ -128,6 +156,8 @@ class DockPreferences {
     'solidOpacity': solidOpacity,
     'frostedOpacity': frostedOpacity,
     'liquidGlassOpacity': liquidGlassOpacity,
+    'clearGlassOpacity': clearGlassOpacity,
+    'particleDotsOpacity': particleDotsOpacity,
   };
 
   static bool isValidBackupJson(Object? raw) {
@@ -146,7 +176,11 @@ class DockPreferences {
         return false;
       }
     }
-    if (raw['classicMaterial'] == DockMaterial.liquidGlass.name) return false;
+    if (raw['classicMaterial'] != null &&
+        raw['classicMaterial'] != DockMaterial.solid.name &&
+        raw['classicMaterial'] != DockMaterial.frosted.name) {
+      return false;
+    }
     if (raw.containsKey('autoHide') && raw['autoHide'] is! bool) {
       return false;
     }
@@ -154,6 +188,8 @@ class DockPreferences {
       'solidOpacity',
       'frostedOpacity',
       'liquidGlassOpacity',
+      'clearGlassOpacity',
+      'particleDotsOpacity',
     ]) {
       if (raw.containsKey(key) && !_isValidOpacity(raw[key])) {
         return false;
@@ -172,7 +208,9 @@ class DockPreferences {
           autoHide == other.autoHide &&
           solidOpacity == other.solidOpacity &&
           frostedOpacity == other.frostedOpacity &&
-          liquidGlassOpacity == other.liquidGlassOpacity;
+          liquidGlassOpacity == other.liquidGlassOpacity &&
+          clearGlassOpacity == other.clearGlassOpacity &&
+          particleDotsOpacity == other.particleDotsOpacity;
 
   @override
   int get hashCode => Object.hash(
@@ -183,5 +221,7 @@ class DockPreferences {
     solidOpacity,
     frostedOpacity,
     liquidGlassOpacity,
+    clearGlassOpacity,
+    particleDotsOpacity,
   );
 }

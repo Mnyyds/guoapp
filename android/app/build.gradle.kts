@@ -40,7 +40,7 @@ android {
         // 打的包（build 号递增）可互相覆盖安装。
         versionCode = 2000 + flutter.versionCode
         versionName = flutter.versionName
-        manifestPlaceholders["appLabel"] = "小果影视"
+        manifestPlaceholders["appLabel"] = System.getenv("APP_LABEL")?.trim()?.takeIf { it.isNotEmpty() } ?: "小果影视"
         manifestPlaceholders["appBanner"] = "@drawable/tv_banner"
     }
 
