@@ -95,6 +95,8 @@ class _ModulesPageState extends State<ModulesPage>
   String? _bundledError;
   bool _modulesLoading = false;
   bool _busy = false;
+  bool _selectingRepo = false;
+  final _selectedRepo = <String>{};
   String _busyLabel = '';
   var _revision = 0;
   final _groupsScope = FocusScopeNode(
@@ -503,6 +505,30 @@ class _ModulesPageState extends State<ModulesPage>
         )).message,
       ),
     );
+  }
+
+  Future<void> _installSelected(List<ModuleIndexEntry> entries) async {
+    if (entries.isEmpty) return;
+    final epoch = _store.profileEpoch;
+    await _run(
+      () async => _show(
+        (await installIndexedModules(
+          _repository,
+          _store,
+          entries,
+          canContinue: () =>
+              _store.profile.admin &&
+              !_store.locked &&
+              _store.profileEpoch == epoch,
+        )).message,
+      ),
+    );
+    if (mounted) {
+      setState(() {
+        _selectedRepo.clear();
+        _selectingRepo = false;
+      });
+    }
   }
 
   Future<void> _installFile() => _run(() async {
@@ -1162,13 +1188,74 @@ class _ModulesPageState extends State<ModulesPage>
         if (!bundled && uninstalled.isNotEmpty)
           SettingsCard(
             children: [
-              SettingsTile(
-                icon: Icons.download_rounded,
-                title: tr('安装全部站源'),
-                subtitle: tr('在线仓库里还有 {0} 个未安装', [uninstalled.length]),
-                enabled: enabled,
-                onTap: enabled ? () => _installAll(uninstalled) : null,
-              ),
+              if (!_selectingRepo) ...[
+                SettingsTile(
+                  icon: Icons.download_rounded,
+                  title: tr('安装全部站源'),
+                  subtitle: tr('在线仓库里还有 {0} 个未安装', [uninstalled.length]),
+                  enabled: enabled,
+                  onTap: enabled ? () => _installAll(uninstalled) : null,
+                ),
+                SettingsTile(
+                  icon: Icons.checklist_rounded,
+                  title: tr('选择安装'),
+                  subtitle: tr('勾选要装的模块，一键安装'),
+                  enabled: enabled,
+                  onTap: enabled
+                      ? () => setState(() => _selectingRepo = true)
+                      : null,
+                ),
+              ] else
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 10, 16, 10),
+                  child: Row(
+                    spacing: 8,
+                    children: [
+                      Text(tr('已选 {0} 个', [_selectedRepo.length])),
+                      const Spacer(),
+                      TextButton(
+                        onPressed: () => setState(() {
+                          if (_selectedRepo.length >= uninstalled.length) {
+                            _selectedRepo.clear();
+                          } else {
+                            _selectedRepo
+                              ..clear()
+                              ..addAll([
+                                for (final e in uninstalled)
+                                  '${e.owner}/${e.id}',
+                              ]);
+                          }
+                        }),
+                        child: Text(
+                          tr(
+                            _selectedRepo.length >= uninstalled.length
+                                ? '取消全选'
+                                : '全选',
+                          ),
+                        ),
+                      ),
+                      TextButton(
+                        onPressed: () => setState(() {
+                          _selectingRepo = false;
+                          _selectedRepo.clear();
+                        }),
+                        child: Text(tr('取消')),
+                      ),
+                      FilledButton(
+                        onPressed: enabled && _selectedRepo.isNotEmpty
+                            ? () => _installSelected([
+                                for (final e in uninstalled)
+                                  if (_selectedRepo.contains(
+                                    '${e.owner}/${e.id}',
+                                  ))
+                                    e,
+                              ])
+                            : null,
+                        child: Text(tr('安装选中')),
+                      ),
+                    ],
+                  ),
+                ),
             ],
           ),
         // 报错只作提示条，不遮住已有内容：内置条目本地直读、在线
@@ -1211,6 +1298,14 @@ class _ModulesPageState extends State<ModulesPage>
                     installedVersion:
                         installedVersions[canonicalModuleId(entry.id)],
                     onInstall: enabled ? () => _installIndexed(entry) : null,
+                    selecting: _selectingRepo,
+                    selected: _selectedRepo.contains(
+                      '${entry.owner}/${entry.id}',
+                    ),
+                    onToggleSelect: () => setState(() {
+                      final key = '${entry.owner}/${entry.id}';
+                      if (!_selectedRepo.remove(key)) _selectedRepo.add(key);
+                    }),
                   ),
             ],
             trailing: 12,
@@ -1227,6 +1322,14 @@ class _ModulesPageState extends State<ModulesPage>
                     installedVersion:
                         installedVersions[canonicalModuleId(entry.id)],
                     onInstall: enabled ? () => _installIndexed(entry) : null,
+                    selecting: _selectingRepo,
+                    selected: _selectedRepo.contains(
+                      '${entry.owner}/${entry.id}',
+                    ),
+                    onToggleSelect: () => setState(() {
+                      final key = '${entry.owner}/${entry.id}';
+                      if (!_selectedRepo.remove(key)) _selectedRepo.add(key);
+                    }),
                   ),
             ],
           ),
@@ -2214,16 +2317,23 @@ class _IndexCard extends StatelessWidget {
     required this.records,
     required this.onInstall,
     this.installedVersion,
+    this.selecting = false,
+    this.selected = false,
+    this.onToggleSelect,
   });
   final ModuleIndexEntry entry;
   final String? records;
   final VoidCallback? onInstall;
   final String? installedVersion;
+  final bool selecting;
+  final bool selected;
+  final VoidCallback? onToggleSelect;
 
   @override
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
-    return _ModuleCard(
+    final installable = installedVersion == null;
+    final card = _ModuleCard(
       name: entry.name,
       adult: entry.adult,
       version: entry.version,
@@ -2270,6 +2380,41 @@ class _IndexCard extends StatelessWidget {
                   : isNewerModuleVersion(entry.version, installedVersion!)
                   ? tr('更新')
                   : tr('已安装'),
+            ),
+          ),
+        ),
+      ],
+    );
+    if (!selecting) return card;
+    return Stack(
+      children: [
+        card,
+        Positioned.fill(
+          child: Material(
+            color: selected
+                ? colors.primary.withValues(alpha: .12)
+                : Colors.transparent,
+            borderRadius: BorderRadius.circular(20),
+            child: InkWell(
+              borderRadius: BorderRadius.circular(20),
+              onTap: installable ? onToggleSelect : null,
+            ),
+          ),
+        ),
+        Positioned(
+          top: 6,
+          right: 6,
+          child: IgnorePointer(
+            child: Icon(
+              !installable
+                  ? Icons.check_circle_rounded
+                  : selected
+                  ? Icons.check_circle_rounded
+                  : Icons.radio_button_unchecked_rounded,
+              color: selected || !installable
+                  ? colors.primary
+                  : colors.onSurfaceVariant,
+              size: 26,
             ),
           ),
         ),

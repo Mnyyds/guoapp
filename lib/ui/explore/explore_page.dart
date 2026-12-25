@@ -246,7 +246,7 @@ class ExplorePageState extends State<ExplorePage> {
       final sourceBar = ListenableBuilder(
         listenable: widget.store,
         builder: (context, _) => SourceBar(
-          source: source.name,
+          source: source.id == hongguoSourceId ? tr('红果短剧') : source.name,
           sourceId: source.id,
           categories: desktop ? tabs : null,
           searchController: _search,
