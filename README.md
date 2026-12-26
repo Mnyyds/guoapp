@@ -1,10 +1,14 @@
-# 小果影视 3.1.0（二改）
+# 小果影视 3.1.1（二改）
 
 ## 介绍视频
 
 <a href="docs/xiaoguo-intro.mp4"><img src="docs/xiaoguo-intro.gif" alt="小果影视介绍视频" width="100%"></a>
 
 点击动图看带背景音乐的完整视频。
+
+## 3.1.1 更新
+
+- 修复 ASMR 拦截、手动验证
 
 ## 3.1.0 更新
 
