@@ -63,6 +63,7 @@ data class TDFileState(
     val completed: Boolean,
     val path: String,
     val remote: String = "",
+    val downloaded: Long = 0L,
 )
 
 /** TDLib primitives required for progressive byte-range streaming (matches iOS `TDFileStreamSource`). */
@@ -123,6 +124,9 @@ class TDStreamSession(
     private var nextWaiterId = 0
     private val requests = ArrayList<Pair<Long, Long>>()
     private var lastServedEnd = 0L
+    private var jumpWindow = false
+    private val jumpBytes = 4L * 1024 * 1024
+    private val maxWaitMs = 300_000L
 
     val mime: String get() = playableMime(ref.mime)
 
@@ -152,8 +156,11 @@ class TDStreamSession(
             id
         }
         try {
-            var best = -1L
-            var lastProgress = System.currentTimeMillis()
+            var bestLo = -1L
+            var bestWindow = -1L
+            var bestFile = -1L
+            val started = System.currentTimeMillis()
+            var lastProgress = started
             while (true) {
                 val have = source.downloadedPrefix(ref.id, lo)
                 if (have >= n) {
@@ -162,11 +169,17 @@ class TDStreamSession(
                         return if (data.size == n) data else data.copyOf(n)
                     }
                 }
-                if (have > best) {
-                    best = have
+                val windowOffset = synchronized(lock) { window?.offset ?: lo }
+                val windowHave = runCatching { source.downloadedPrefix(ref.id, windowOffset) }.getOrDefault(0L)
+                val fileHave = runCatching { source.fileState(ref.id).downloaded }.getOrDefault(0L)
+                if (have > bestLo || windowHave > bestWindow || fileHave > bestFile) {
+                    if (have > bestLo) bestLo = have
+                    if (windowHave > bestWindow) bestWindow = windowHave
+                    if (fileHave > bestFile) bestFile = fileHave
                     lastProgress = System.currentTimeMillis()
                 }
-                if (System.currentTimeMillis() - lastProgress > stallTimeoutMs) {
+                val now = System.currentTimeMillis()
+                if (now - lastProgress > stallTimeoutMs || now - started > maxWaitMs) {
                     throw TDStreamException.Timeout(lo)
                 }
                 retarget()
@@ -183,20 +196,40 @@ class TDStreamSession(
     suspend fun retarget() {
         if (isPinned()) return
         val snap = synchronized(lock) {
-            val first = waiters.firstOrNull() ?: return
-            Triple(first, window, length ?: Long.MAX_VALUE)
+            if (waiters.isEmpty()) return
+            Triple(waiters.toList(), window, length ?: Long.MAX_VALUE)
         }
-        val (w, active, total) = snap
-        if (active != null) {
-            val end = if (active.limit == 0L) total else active.offset + active.limit
-            if (w.lo >= active.offset && w.lo + w.n <= end) {
-                val prefix = runCatching { source.downloadedPrefix(ref.id, active.offset) }.getOrDefault(0L)
-                val frontier = active.offset + prefix
-                if (w.lo <= frontier + 2L * chunk) return
+        val (waiting, active, total) = snap
+        val frontier = if (active == null) {
+            0L
+        } else {
+            val prefix = runCatching { source.downloadedPrefix(ref.id, active.offset) }.getOrDefault(0L)
+            active.offset + prefix
+        }
+        val far = waiting
+            .filter { it.lo > frontier + 2L * chunk }
+            .minByOrNull { it.lo }
+        if (far != null) {
+            val limit = minOf(total - far.lo, maxOf(far.n.toLong(), jumpBytes)).coerceAtLeast(1L)
+            if (active == null || active.offset != far.lo || active.limit != limit) {
+                request(far.lo, limit)
             }
+            jumpWindow = true
+            return
         }
-        if (active != null && w.lo >= active.offset) return
-        request(w.lo, 0L)
+        val play = waiting.minByOrNull { it.lo } ?: return
+        val end = if (active == null) {
+            -1L
+        } else if (active.limit == 0L) {
+            total
+        } else {
+            active.offset + active.limit
+        }
+        val covered = active != null && play.lo >= active.offset && play.lo + play.n <= end
+        if (!jumpWindow && covered && play.lo <= frontier + 2L * chunk) return
+        if (active != null && active.offset == play.lo && active.limit == 0L && !jumpWindow) return
+        request(play.lo, 0L)
+        jumpWindow = false
     }
 
     suspend fun seek(fraction: Double) {

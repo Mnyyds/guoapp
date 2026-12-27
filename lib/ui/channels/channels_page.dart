@@ -46,6 +46,8 @@ class ChannelsPageState extends State<ChannelsPage>
     duration: const Duration(milliseconds: 800),
   );
   var _refreshing = false;
+  var _switching = false;
+  var _userDrag = false;
   var _bad = false;
   var _restored = false;
   var _tickerOn = true;
@@ -96,7 +98,7 @@ class ChannelsPageState extends State<ChannelsPage>
   }
 
   void _changed() {
-    if (!mounted || !TickerMode.of(context)) return;
+    if (!mounted || !TickerMode.of(context) || _refreshing) return;
     setState(() {});
   }
 
@@ -238,22 +240,25 @@ class ChannelsPageState extends State<ChannelsPage>
     if (anchor == null) return;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!_scroll.hasClients) return;
-      final ctx = _postKeys[anchor.id]?.currentContext;
-      if (ctx == null) {
+      final box = _postKeys[anchor.id]?.currentContext?.findRenderObject();
+      final listBox = _listKey.currentContext?.findRenderObject();
+      if (box is! RenderBox ||
+          listBox is! RenderBox ||
+          !box.hasSize ||
+          !listBox.hasSize) {
         _scroll.jumpTo(
           anchor.offset.clamp(0.0, _scroll.position.maxScrollExtent),
         );
         return;
       }
-      Scrollable.ensureVisible(ctx, alignment: 0);
-      if (anchor.intra > 0 && _scroll.hasClients) {
-        _scroll.jumpTo(
-          (_scroll.offset + anchor.intra).clamp(
-            0.0,
-            _scroll.position.maxScrollExtent,
-          ),
-        );
-      }
+      final viewportTop = listBox.localToGlobal(Offset.zero).dy;
+      final top = box.localToGlobal(Offset.zero).dy;
+      final intra = viewportTop - top;
+      final delta = intra - anchor.intra;
+      if (delta.abs() < 0.5) return;
+      _scroll.jumpTo(
+        (_scroll.offset + delta).clamp(0.0, _scroll.position.maxScrollExtent),
+      );
     });
   }
 
@@ -347,12 +352,15 @@ class ChannelsPageState extends State<ChannelsPage>
                         onSelected: (id) {
                           _rememberScroll();
                           final next = id.isEmpty ? null : id;
+                          _switching = true;
                           setState(() {
                             _only = next;
-                            _restored = false;
+                            _restored = true;
                           });
                           _restoreScroll();
-                          _restoreProgress();
+                          WidgetsBinding.instance.addPostFrameCallback((_) {
+                            _switching = false;
+                          });
                           final missing = next == null
                               ? store.visible().any(
                                   (c) =>
@@ -367,12 +375,18 @@ class ChannelsPageState extends State<ChannelsPage>
               ),
             ),
             Expanded(
-              child: PullRefresh(
+              child: NotificationListener<ScrollNotification>(
+                onNotification: _holdBars,
+                child: PullRefresh(
                 onRefresh: () => store.refresh(_only),
                 child: NotificationListener<ScrollNotification>(
                   onNotification: (n) {
-                    if (n is ScrollEndNotification) unawaited(_saveProgress());
-                    if (n.metrics.pixels >= n.metrics.maxScrollExtent - 1400 &&
+                    if (n is ScrollEndNotification &&
+                        n.metrics.axis == Axis.vertical) {
+                      unawaited(_saveProgress());
+                    }
+                    if (n.metrics.axis == Axis.vertical &&
+                        n.metrics.pixels >= n.metrics.maxScrollExtent - 1400 &&
                         store.hasMore(_only)) {
                       store.loadMore(_only);
                     }
@@ -495,11 +509,28 @@ class ChannelsPageState extends State<ChannelsPage>
                   ),
                 ),
               ),
+              ),
             ),
           ],
         ),
       ),
     );
+  }
+
+  bool _holdBars(ScrollNotification n) {
+    if (_switching || n.metrics.axis != Axis.vertical) return true;
+    if (n is ScrollStartNotification) {
+      _userDrag = n.dragDetails != null;
+      return !_userDrag;
+    }
+    if (n is ScrollUpdateNotification) return n.dragDetails == null;
+    if (n is ScrollEndNotification) {
+      final user = _userDrag;
+      _userDrag = false;
+      return !user;
+    }
+    if (n is UserScrollNotification) return !_userDrag;
+    return true;
   }
 
   Widget _errorCard(TgChannel c) {

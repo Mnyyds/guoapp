@@ -104,6 +104,8 @@ dependencies {
     implementation("androidx.media3:media3-datasource-okhttp:$media3Version")
     implementation("io.github.tdlib-android:core:0.1.4")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2")
+    testImplementation("junit:junit:4.13.2")
+    testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.10.2")
     // 手动验证 WebView 接 App 内代理：不引 androidx.webkit
     // （构建环境拉不到该依赖），JaVerifyWebViewFactory 里用反射
     // 调 WebView 内部 boundary 接口实现同样的 ProxyController。

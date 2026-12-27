@@ -1420,7 +1420,10 @@ class PlaybackSession extends ChangeNotifier {
           'decryption_key=${plan.decryptionKey}',
       ].join(','),
     );
-    await platform.setProperty('network-timeout', '20');
+    await platform.setProperty(
+      'network-timeout',
+      _channel && plan.url.contains('/tdfile/') ? '90' : '20',
+    );
     // mpv 缓冲档位（设置「播放缓冲」）与直连落实：短剧播放地址
     // 是 Go 本地转发（127.0.0.1），上游分流由 Go 按模块决定；
     // mpv 本身显式清 http-proxy，不吃环境/残留代理。

@@ -386,6 +386,10 @@ private class ExoPlayerInstance(
         .readTimeout(20, TimeUnit.SECONDS)
         .build()
 
+    private val streamClient: OkHttpClient = directClient.newBuilder()
+        .readTimeout(90, TimeUnit.SECONDS)
+        .build()
+
     private fun clientFor(proxy: Proxy?): OkHttpClient {
         if (proxy == null) return directClient
         val cached = proxiedClient
@@ -399,7 +403,12 @@ private class ExoPlayerInstance(
     // OkHttp 默认跟随跨协议重定向，等价于原 DefaultHttpDataSource 的
     // setAllowCrossProtocolRedirects(true)；超时与原设置一致（15s/20s）。
     private val httpFactory = OkHttpDataSource.Factory { request ->
-        clientFor(currentProxy).newCall(request)
+        val client = if (request.url.encodedPath.contains("/tdfile/")) {
+            if (currentProxy == null) streamClient else streamClient.newBuilder().proxy(currentProxy).build()
+        } else {
+            clientFor(currentProxy)
+        }
+        client.newCall(request)
     }
         .setTransferListener(transferListener)
 

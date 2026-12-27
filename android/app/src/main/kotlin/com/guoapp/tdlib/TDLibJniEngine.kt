@@ -272,6 +272,7 @@ class TDLibJniEngine : TDEngine {
             completed = f.local?.isDownloadingCompleted == true,
             path = f.local?.path.orEmpty(),
             remote = f.remote?.id.orEmpty(),
+            downloaded = f.local?.downloadedSize ?: 0L,
         )
     }
 

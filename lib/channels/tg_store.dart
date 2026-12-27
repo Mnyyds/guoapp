@@ -78,6 +78,15 @@ class TgStore extends ChangeNotifier {
           heuristics = json['heuristics'] != false;
           baseUrl = json['baseUrl'] as String? ?? '';
           selectedFeed = json['selectedFeed'] as String? ?? '';
+          final cursors = json['before'];
+          if (cursors is Map) {
+            before
+              ..clear()
+              ..addAll({
+                for (final entry in cursors.entries)
+                  entry.key.toString(): (entry.value as num?)?.toInt(),
+              });
+          }
           final progress = json['feedProgress'];
           if (progress is Map) {
             feedProgress
@@ -105,6 +114,11 @@ class TgStore extends ChangeNotifier {
               if (row is Map) TgPost.fromJson(Map<String, dynamic>.from(row)),
           ]);
           posts[c.id] = loaded;
+          if (!before.containsKey(c.id) && loaded.isNotEmpty) {
+            before[c.id] = loaded
+                .map((p) => p.msgId)
+                .reduce((a, b) => a < b ? a : b);
+          }
           if (loaded.length != raw.length) unawaited(_savePosts(c.id));
         }
       }
@@ -124,6 +138,7 @@ class TgStore extends ChangeNotifier {
         'baseUrl': baseUrl,
         'selectedFeed': selectedFeed,
         'feedProgress': feedProgress,
+        'before': before,
       }),
     );
   }
@@ -289,37 +304,46 @@ class TgStore extends ChangeNotifier {
           c,
     ];
     await Future.wait([for (final c in targets) _loadChannel(c, more: more)]);
+    if (!more) notifyListeners();
   }
 
   Future<void> _loadChannel(TgChannel c, {required bool more}) async {
     final epoch = more ? (_epoch[c.id] ?? 0) : (_epoch[c.id] ?? 0) + 1;
     if (!more) _epoch[c.id] = epoch;
     loading.add(c.id);
-    notifyListeners();
+    if (more) notifyListeners();
     try {
-      final cursor = more ? before[c.id] : null;
-      final webOk = c.previewUnavailable == null;
-      var tdReady = tdlib.status.ready;
-      if (!tdReady && tdlib.status.starting && !webOk) {
-        tdReady = await tdlib.waitUntilSettled();
-      }
-      var loadedTd = false;
-      if (tdReady) {
-        loadedTd = await _loadViaTdlib(c, cursor, more, epoch);
-      }
-      if ((_epoch[c.id] ?? 0) != epoch) return;
-      if (!loadedTd && webOk) {
-        await _loadViaWeb(c, cursor, more, epoch);
-      } else if (!loadedTd && !webOk) {
-        needsTdLogin.add(c.id);
-        errors[c.id] = c.previewUnavailable ?? '需要登录 TDLib';
-      }
-      if (!more && (_epoch[c.id] ?? 0) == epoch) {
-        await _refreshCachedFiles(c, epoch);
+      var hops = 0;
+      while (true) {
+        final cursor = more ? before[c.id] : null;
+        final visibleBefore = _visibleCount(c.id);
+        final webOk = c.previewUnavailable == null;
+        var tdReady = tdlib.status.ready;
+        if (!tdReady && tdlib.status.starting && !webOk) {
+          tdReady = await tdlib.waitUntilSettled();
+        }
+        var loadedTd = false;
+        if (tdReady) {
+          loadedTd = await _loadViaTdlib(c, cursor, more, epoch);
+        }
+        if ((_epoch[c.id] ?? 0) != epoch) return;
+        if (!loadedTd && webOk) {
+          await _loadViaWeb(c, cursor, more, epoch);
+        } else if (!loadedTd && !webOk) {
+          needsTdLogin.add(c.id);
+          errors[c.id] = c.previewUnavailable ?? '需要登录 TDLib';
+        }
+        if (!more && (_epoch[c.id] ?? 0) == epoch) {
+          await _refreshCachedFiles(c, epoch);
+        }
+        if (!more || before[c.id] == null || before[c.id] == cursor) break;
+        if (_visibleCount(c.id) > visibleBefore) break;
+        hops++;
+        if (hops >= 8) break;
       }
     } finally {
       if ((_epoch[c.id] ?? 0) == epoch) loading.remove(c.id);
-      notifyListeners();
+      if (more) notifyListeners();
     }
   }
 
@@ -393,13 +417,36 @@ class TgStore extends ChangeNotifier {
         (p) => p.msgId == post.msgId || sameAlbumPost(p, fresh),
       );
       if (idx < 0) continue;
-      list[idx] = fresh;
+      if (_sameVisible(list[idx], fresh)) {
+        _adoptFiles(list[idx], fresh);
+      } else {
+        list[idx] = fresh;
+      }
       changed = true;
     }
     if (changed) {
       _invalidateVerdicts();
       await _savePosts(c.id);
     }
+  }
+
+  int _visibleCount(String id) =>
+      (posts[id] ?? const <TgPost>[]).where((p) => !p.isService).length;
+
+  bool _sameVisible(TgPost a, TgPost b) =>
+      a.msgId == b.msgId &&
+      a.text == b.text &&
+      a.views == b.views &&
+      a.media.length == b.media.length &&
+      a.date == b.date;
+
+  void _adoptFiles(TgPost keep, TgPost fresh) {
+    keep.media = fresh.media;
+    keep.views = fresh.views;
+    keep.links = fresh.links;
+    keep.textLinks = fresh.textLinks;
+    keep.buttons = fresh.buttons;
+    keep.preview = fresh.preview;
   }
 
   void _merge(TgChannel c, TgChannelPage page, {required bool more}) {
@@ -409,20 +456,37 @@ class TgStore extends ChangeNotifier {
       final old = posts[c.id] ?? const <TgPost>[];
       final map = {for (final p in old) p.msgId: p};
       for (final p in incoming) {
-        map[p.msgId] = p;
+        final prev = map[p.msgId];
+        if (prev != null && _sameVisible(prev, p)) {
+          _adoptFiles(prev, p);
+        } else {
+          map[p.msgId] = p;
+        }
       }
       posts[c.id] = collapseAlbumDuplicates(map.values.toList());
     } else {
       final map = {for (final p in posts[c.id] ?? const <TgPost>[]) p.msgId: p};
       for (final p in incoming) {
-        map[p.msgId] = p;
+        final prev = map[p.msgId];
+        if (prev != null && _sameVisible(prev, p)) {
+          _adoptFiles(prev, p);
+        } else {
+          map[p.msgId] = p;
+        }
       }
       posts[c.id] = collapseAlbumDuplicates(map.values.toList());
     }
     _invalidateVerdicts();
-    before[c.id] = page.before;
+    if (page.posts.isEmpty) {
+      before[c.id] = null;
+    } else if (page.before != null) {
+      before[c.id] = page.before;
+    } else {
+      before[c.id] = null;
+    }
     fetchedAt[c.id] = DateTime.now().millisecondsSinceEpoch;
     unawaited(_savePosts(c.id));
+    unawaited(_save());
     ChannelImageBytes.instance.prefetch([
       for (final post in incoming)
         for (final media in post.media)
