@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
 import '../../channels/tdlib_bridge.dart';
@@ -68,11 +70,10 @@ class _ChannelImageViewerState extends State<ChannelImageViewer> {
               child: Center(
                 child: Hero(
                   tag: 'channel-image-$url',
-                  child: ChannelImage(
+                  child: _ViewerImage(
                     url: url,
                     tdlib: widget.tdlib,
-                    fit: BoxFit.contain,
-                    decodeWidth: null,
+                    previewWidth: widget.previewWidth,
                   ),
                 ),
               ),
@@ -80,6 +81,51 @@ class _ChannelImageViewerState extends State<ChannelImageViewer> {
           );
         },
       ),
+    );
+  }
+}
+
+class _ViewerImage extends StatefulWidget {
+  const _ViewerImage({
+    required this.url,
+    required this.tdlib,
+    required this.previewWidth,
+  });
+
+  final String url;
+  final TdlibBridge tdlib;
+  final int previewWidth;
+
+  @override
+  State<_ViewerImage> createState() => _ViewerImageState();
+}
+
+class _ViewerImageState extends State<_ViewerImage> {
+  var _full = false;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) => _upgrade());
+  }
+
+  Future<void> _upgrade() async {
+    final bytes =
+        ChannelImageBytes.instance.memory(widget.url) ??
+        await ChannelImageBytes.instance.load(widget.url, tdlib: widget.tdlib);
+    if (!mounted) return;
+    await precacheImage(MemoryImage(bytes), context);
+    if (!mounted) return;
+    setState(() => _full = true);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return ChannelImage(
+      url: widget.url,
+      tdlib: widget.tdlib,
+      fit: BoxFit.contain,
+      decodeWidth: _full ? null : widget.previewWidth,
     );
   }
 }

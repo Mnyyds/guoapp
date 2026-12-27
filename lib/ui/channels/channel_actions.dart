@@ -105,13 +105,18 @@ Future<void> openChannelMedia(
     final start = photos
         .indexWhere((m) => m.id == media.id)
         .clamp(0, photos.length - 1);
-    final width = MediaQuery.sizeOf(context).width;
-    final dpr = MediaQuery.devicePixelRatioOf(context);
-    final tile = (width - 60) / 2;
-    final previewWidth = (tile * dpr).round().clamp(240, 1080);
+    final previewWidth = channelTileDecodeWidth(context);
     ChannelImageBytes.instance.prefetch([
       for (final photo in photos) photo.thumb,
     ], tdlib: store.tdlib);
+    final preview = ChannelImageBytes.instance.memory(photos[start].thumb);
+    if (preview != null) {
+      await precacheImage(
+        ResizeImage.resizeIfNeeded(previewWidth, null, MemoryImage(preview)),
+        context,
+      );
+      if (!context.mounted) return;
+    }
     await Navigator.of(context, rootNavigator: true).push(
       PageRouteBuilder<void>(
         opaque: true,

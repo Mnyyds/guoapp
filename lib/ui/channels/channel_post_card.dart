@@ -385,13 +385,7 @@ class _MediaGrid extends StatelessWidget {
     );
   }
 
-  int _tileDecodeWidth(BuildContext context) {
-    final tile = (MediaQuery.sizeOf(context).width - 60) / 2;
-    return (tile * MediaQuery.devicePixelRatioOf(context)).round().clamp(
-      160,
-      1200,
-    );
-  }
+  int _tileDecodeWidth(BuildContext context) => channelTileDecodeWidth(context);
 
   Widget _cell(BuildContext context, int index, {required double aspect}) {
     final m = post.media[index];

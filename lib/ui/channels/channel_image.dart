@@ -13,6 +13,14 @@ import '../../core_bridge.dart';
 import '../../cover_loader.dart';
 import '../widgets/cover_image.dart';
 
+int channelTileDecodeWidth(BuildContext context) {
+  final tile = (MediaQuery.sizeOf(context).width - 60) / 2;
+  return (tile * MediaQuery.devicePixelRatioOf(context)).round().clamp(
+    160,
+    1200,
+  );
+}
+
 class ChannelImageBytes {
   ChannelImageBytes._();
   static final instance = ChannelImageBytes._();
