@@ -1,9 +1,108 @@
-import 'dart:ui';
+import 'dart:async';
+import 'dart:io';
+import 'dart:typed_data';
 
+import 'package:crypto/crypto.dart';
 import 'package:flutter/material.dart';
+import 'package:path/path.dart' as path;
+import 'package:path_provider/path_provider.dart';
 
-import '../../channels/channel_media_cache.dart';
+import '../../channels/channel_http.dart';
 import '../../channels/tdlib_bridge.dart';
+import '../../core_bridge.dart';
+import '../../cover_loader.dart';
+import '../widgets/cover_image.dart';
+
+class ChannelImageBytes {
+  ChannelImageBytes._();
+  static final instance = ChannelImageBytes._();
+
+  final _memory = <String, Uint8List>{};
+  final _inflight = <String, Future<Uint8List>>{};
+  var _paused = false;
+  Directory? _dir;
+
+  void pause() => _paused = true;
+  void resume() => _paused = false;
+
+  void syncProxy() {}
+
+  Uint8List? memory(String url) => _memory[url];
+
+  Future<Uint8List> load(String url, {TdlibBridge? tdlib}) {
+    final hit = _memory[url];
+    if (hit != null) return Future.value(hit);
+    return _inflight.putIfAbsent(url, () async {
+      try {
+        final file = await _disk(url);
+        if (file.existsSync()) {
+          final data = await file.readAsBytes();
+          _remember(url, data);
+          return data;
+        }
+        final data = await _fetch(url, tdlib);
+        await file.writeAsBytes(data, flush: false);
+        _remember(url, data);
+        return data;
+      } finally {
+        _inflight.remove(url);
+      }
+    });
+  }
+
+  void prefetch(Iterable<String> urls, {TdlibBridge? tdlib}) {
+    if (_paused) return;
+    for (final url in urls) {
+      if (url.isEmpty || _memory.containsKey(url)) continue;
+      CoverLoader.enqueue(() async {
+        final bytes = await load(url, tdlib: tdlib);
+        return CoverAsset.memory(bytes);
+      });
+    }
+  }
+
+  Future<Uint8List> _fetch(String url, TdlibBridge? tdlib) async {
+    if (url.startsWith('tdfile://')) {
+      if (tdlib == null) throw StateError('TDLib unavailable');
+      final local = await tdlib.localFile(url) ?? await tdlib.downloadFile(url);
+      return File(local).readAsBytes();
+    }
+    final client = channelHttpClient();
+    try {
+      final req = await client.getUrl(Uri.parse(url));
+      final res = await req.close().timeout(const Duration(seconds: 20));
+      if (res.statusCode < 200 || res.statusCode > 299) {
+        throw HttpException('HTTP ${res.statusCode}', uri: Uri.parse(url));
+      }
+      final builder = BytesBuilder(copy: false);
+      await for (final chunk in res) {
+        builder.add(chunk);
+      }
+      return builder.takeBytes();
+    } finally {
+      client.close(force: true);
+    }
+  }
+
+  Future<File> _disk(String url) async {
+    final dir = _dir ??= Directory(
+      path.join(
+        (await getApplicationSupportDirectory()).path,
+        'channels',
+        'media',
+      ),
+    );
+    if (!dir.existsSync()) dir.createSync(recursive: true);
+    return File(path.join(dir.path, sha1.convert(url.codeUnits).toString()));
+  }
+
+  void _remember(String url, Uint8List data) {
+    _memory[url] = data;
+    while (_memory.length > 80) {
+      _memory.remove(_memory.keys.first);
+    }
+  }
+}
 
 class ChannelImage extends StatefulWidget {
   const ChannelImage({
@@ -11,96 +110,81 @@ class ChannelImage extends StatefulWidget {
     required this.url,
     required this.tdlib,
     this.fit = BoxFit.cover,
-    this.blur = false,
-    this.cacheWidth,
+    this.decodeWidth = CoverImage.defaultDecodeWidth,
   });
 
   final String url;
   final TdlibBridge tdlib;
   final BoxFit fit;
-  final bool blur;
-  final int? cacheWidth;
+  final int? decodeWidth;
 
   @override
   State<ChannelImage> createState() => _ChannelImageState();
 }
 
 class _ChannelImageState extends State<ChannelImage> {
-  ImageProvider? _provider;
-  Object? _error;
+  Uint8List? _bytes;
+  CoverRequest? _request;
 
   @override
   void initState() {
     super.initState();
-    _resolve();
+    _bytes = ChannelImageBytes.instance.memory(widget.url);
+    if (_bytes == null) _load();
   }
 
   @override
   void didUpdateWidget(ChannelImage oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.url != widget.url ||
-        oldWidget.cacheWidth != widget.cacheWidth) {
-      _provider = null;
-      _error = null;
-      _resolve();
+    if (oldWidget.url != widget.url) {
+      _request?.cancel();
+      _bytes = ChannelImageBytes.instance.memory(widget.url);
+      if (_bytes == null) _load();
     }
   }
 
-  Future<void> _resolve() async {
+  @override
+  void dispose() {
+    _request?.cancel();
+    super.dispose();
+  }
+
+  void _load() {
     final url = widget.url;
     if (url.isEmpty) return;
-    final cache = ChannelMediaCache.instance;
-    final memory = cache.memory(url);
-    if (memory != null) {
-      _setProvider(MemoryImage(memory));
-      return;
-    }
-    final disk = await cache.diskFile(url);
-    final shownFromDisk = disk != null && mounted && widget.url == url;
-    if (shownFromDisk) {
-      _setProvider(FileImage(disk));
-    }
-    try {
-      final data = await cache.bytes(url, tdlib: widget.tdlib);
-      if (!mounted || widget.url != url) return;
-      // Disk decode is already on screen. Swapping to the same bytes would
-      // decode again and hitch a 120Hz scroll.
-      if (!shownFromDisk) _setProvider(MemoryImage(data));
-    } catch (e) {
-      if (mounted && widget.url == url && _provider == null) {
-        setState(() => _error = e);
+    final request = CoverLoader.enqueue(() async {
+      final bytes = await ChannelImageBytes.instance.load(
+        url,
+        tdlib: widget.tdlib,
+      );
+      return CoverAsset.memory(bytes);
+    });
+    _request = request;
+    request.asset.then((asset) async {
+      final bytes = asset.bytes;
+      if (!mounted || widget.url != url || bytes == null) return;
+      final width = widget.decodeWidth;
+      if (width != null) {
+        await ResizeImage.resizeIfNeeded(width, null, MemoryImage(bytes));
       }
-    }
-  }
-
-  void _setProvider(ImageProvider provider) {
-    final sized = widget.cacheWidth == null
-        ? provider
-        : ResizeImage(provider, width: widget.cacheWidth);
-    setState(() => _provider = sized);
+      if (!mounted || widget.url != url) return;
+      setState(() => _bytes = bytes);
+    }, onError: (_) {});
   }
 
   @override
   Widget build(BuildContext context) {
-    Widget child;
-    if (_provider != null) {
-      child = Image(
-        image: _provider!,
-        fit: widget.fit,
-        gaplessPlayback: true,
-        filterQuality: FilterQuality.low,
-        errorBuilder: (_, _, _) => const ColoredBox(color: Color(0x22000000)),
-      );
-    } else if (_error != null) {
-      child = const ColoredBox(color: Color(0x22000000));
-    } else {
-      child = const ColoredBox(color: Color(0x14000000));
+    final bytes = _bytes;
+    if (bytes == null) {
+      return const ColoredBox(color: Color(0x14000000));
     }
-    child = RepaintBoundary(child: child);
-    if (!widget.blur) return child;
-    return ImageFiltered(
-      imageFilter: ImageFilter.blur(sigmaX: 12, sigmaY: 12),
-      child: child,
+    return Image.memory(
+      bytes,
+      fit: widget.fit,
+      gaplessPlayback: true,
+      filterQuality: FilterQuality.low,
+      cacheWidth: widget.decodeWidth,
+      excludeFromSemantics: true,
     );
   }
 }

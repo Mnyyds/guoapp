@@ -3,7 +3,6 @@ import 'package:flutter/material.dart';
 import '../../app_language.dart';
 import '../../channels/tg_models.dart';
 import '../../channels/tg_store.dart';
-import '../widgets/page_header.dart';
 import '../widgets/pull_refresh.dart';
 import '../widgets/status_view.dart';
 import 'channel_post_card.dart';
@@ -104,7 +103,8 @@ class _ChannelPreviewPageState extends State<ChannelPreviewPage> {
   Widget build(BuildContext context) {
     final title = _info?.displayName ?? '@${widget.username}';
     return Scaffold(
-      appBar: GlassAppBar(
+      appBar: AppBar(
+        backgroundColor: Theme.of(context).scaffoldBackgroundColor,
         title: Text(title),
         actions: [
           IconButton(

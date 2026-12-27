@@ -74,15 +74,19 @@ class TdlibChat {
 }
 
 class TdlibBridge extends ChangeNotifier {
-  TdlibBridge() {
-    if (!kIsWeb && Platform.isAndroid) {
-      _events.receiveBroadcastStream().listen((event) {
-        if (event is Map) {
-          status = TdlibStatus.fromMap(event);
-          notifyListeners();
-        }
-      }, onError: (_) {});
-    }
+  TdlibBridge();
+
+  var _listening = false;
+
+  void _listen() {
+    if (_listening || kIsWeb || !Platform.isAndroid) return;
+    _listening = true;
+    _events.receiveBroadcastStream().listen((event) {
+      if (event is Map) {
+        status = TdlibStatus.fromMap(event);
+        notifyListeners();
+      }
+    }, onError: (_) {});
   }
 
   static const _methods = MethodChannel('guoapp/tdlib');
@@ -255,6 +259,13 @@ class TdlibBridge extends ChangeNotifier {
   Future<String?> localFile(String ref) async =>
       await _invoke('localFile', {'ref': ref}) as String?;
 
+  Future<void> setProxy(int port) async {
+    if (kIsWeb || !Platform.isAndroid) return;
+    try {
+      await _invoke('setProxy', {'port': port});
+    } catch (_) {}
+  }
+
   Future<void> pauseDownloads() async {
     if (kIsWeb || !Platform.isAndroid) return;
     try {
@@ -282,6 +293,8 @@ class TdlibBridge extends ChangeNotifier {
     if (kIsWeb || !Platform.isAndroid) {
       throw StateError('当前平台尚未接入 TDLib 原生库');
     }
-    return _methods.invokeMethod(method, args);
+    final result = await _methods.invokeMethod(method, args);
+    _listen();
+    return result;
   }
 }

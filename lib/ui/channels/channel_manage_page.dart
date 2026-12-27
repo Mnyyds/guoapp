@@ -8,7 +8,6 @@ import '../settings/settings_rows.dart';
 import '../widgets/app_switch.dart';
 import '../widgets/form_text_field.dart';
 import '../widgets/group_card.dart';
-import '../widgets/page_header.dart';
 import 'tdlib_login_page.dart';
 import '../shell/app_shell.dart';
 
@@ -74,7 +73,10 @@ class _ChannelManagePageState extends State<ChannelManagePage> {
   Widget build(BuildContext context) {
     final store = widget.store;
     return Scaffold(
-      appBar: GlassAppBar(title: Text(tr('频道管理'))),
+      appBar: AppBar(
+        title: Text(tr('频道管理')),
+        backgroundColor: Theme.of(context).scaffoldBackgroundColor,
+      ),
       body: ListenableBuilder(
         listenable: store,
         builder: (context, _) {

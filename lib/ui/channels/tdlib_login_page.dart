@@ -6,7 +6,6 @@ import '../shell/app_shell.dart';
 import '../widgets/app_switch.dart';
 import '../widgets/form_text_field.dart';
 import '../widgets/group_card.dart';
-import '../widgets/page_header.dart';
 import 'tdlib_chat_page.dart';
 
 class TdlibLoginPage extends StatefulWidget {
@@ -75,7 +74,10 @@ class _TdlibLoginPageState extends State<TdlibLoginPage> {
   Widget build(BuildContext context) {
     final td = widget.store.tdlib;
     return Scaffold(
-      appBar: GlassAppBar(title: Text(tr('TDLib 登录'))),
+      appBar: AppBar(
+        title: Text(tr('TDLib 登录')),
+        backgroundColor: Theme.of(context).scaffoldBackgroundColor,
+      ),
       body: ListenableBuilder(
         listenable: td,
         builder: (context, _) {

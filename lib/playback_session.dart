@@ -7,6 +7,7 @@ import 'package:media_kit/media_kit.dart';
 
 import 'android_exo_player.dart';
 import 'app_language.dart';
+import 'channels/channel_http.dart';
 import 'core_bridge.dart';
 import 'danmaku_controller.dart';
 import 'danmaku_style.dart';
@@ -85,6 +86,7 @@ class PlaybackSession extends ChangeNotifier {
     required int index,
     double position = 0,
     bool autoplay = true,
+    this.direct,
   }) : _engaged = autoplay,
        _index = index,
        _epoch = store.profileEpoch {
@@ -97,7 +99,7 @@ class PlaybackSession extends ChangeNotifier {
     _skipRange = store.dramaSkip(detail.drama.id);
     _unmutedVolume = store.playerVolume.clamp(1.0, 100.0);
     unawaited(_player.setVolume(_unmutedVolume));
-    _loader = PlaybackLoader(repository);
+    _loader = PlaybackLoader(repository, direct: direct);
     _preloader = PlaybackPreloader(repository, isIncognito: store.isIncognito)
       ..addListener(_prime);
     danmaku = DanmakuController(repository)
@@ -328,6 +330,8 @@ class PlaybackSession extends ChangeNotifier {
   }
 
   final AppRepository repository;
+  final PlaybackPlan? direct;
+  bool get _channel => direct != null;
   final LocalStore store;
   DramaDetail detail;
   Player _player;
@@ -655,7 +659,7 @@ class PlaybackSession extends ChangeNotifier {
     }
     if (store.profileEpoch != _epoch ||
         store.locked ||
-        !store.allowsSource(detail.drama.source)) {
+        (!_channel && !store.allowsSource(detail.drama.source))) {
       danmaku.setPlan(null);
     }
   }
@@ -769,9 +773,10 @@ class PlaybackSession extends ChangeNotifier {
       foreground: _foreground && !_docked,
       available:
           ready &&
-          _openedIndex == _index &&
-          _usable &&
-          !store.locked &&
+              _openedIndex == _index &&
+              _usable &&
+              !store.locked &&
+              _channel ||
           store.allowsSource(detail.drama.source),
     );
   }
@@ -1414,7 +1419,8 @@ class PlaybackSession extends ChangeNotifier {
     // 是 Go 本地转发（127.0.0.1），上游分流由 Go 按模块决定；
     // mpv 本身显式清 http-proxy，不吃环境/残留代理。
     final bufferMode = store.playbackPreferences.bufferMode;
-    await _setPropertyQuietly(platform, 'http-proxy', '');
+    final channelProxy = _channel ? channelProxyForUrl(plan.url) : null;
+    await _setPropertyQuietly(platform, 'http-proxy', channelProxy ?? '');
     await _setPropertyQuietly(platform, 'cache', 'yes');
     // 秒加载：起播不等缓存攒够，有数据立刻出画。
     await _setPropertyQuietly(platform, 'cache-pause-initial', 'no');
@@ -1592,7 +1598,10 @@ class PlaybackSession extends ChangeNotifier {
             start: effectivePosition > 0
                 ? Duration(milliseconds: (effectivePosition * 1000).round())
                 : null,
-            extras: {'tag': 'ep:$index:${++_queueSequence}'},
+            extras: {
+              'tag': 'ep:$index:${++_queueSequence}',
+              if (_channel) 'channelProxy': true,
+            },
           ),
           play: startPlaying,
         );
@@ -2635,6 +2644,7 @@ class PlaybackSession extends ChangeNotifier {
     if (!_engaged ||
         _openedIndex < 0 ||
         incognito ||
+        _channel ||
         store.profileEpoch != _epoch) {
       return;
     }

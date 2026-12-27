@@ -3,7 +3,6 @@ import 'package:flutter/material.dart';
 import '../../app_language.dart';
 import '../../channels/tg_models.dart';
 import '../../channels/tg_store.dart';
-import '../widgets/page_header.dart';
 import '../widgets/pull_refresh.dart';
 import '../widgets/status_view.dart';
 import 'channel_post_card.dart';
@@ -90,7 +89,10 @@ class _TdlibChatPageState extends State<TdlibChatPage> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: GlassAppBar(title: Text(widget.title)),
+      appBar: AppBar(
+        title: Text(widget.title),
+        backgroundColor: Theme.of(context).scaffoldBackgroundColor,
+      ),
       body: PullRefresh(
         onRefresh: () => _load(reset: true),
         child: NotificationListener<ScrollNotification>(

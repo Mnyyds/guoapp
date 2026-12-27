@@ -286,6 +286,24 @@ class TDLibJniEngine : TDEngine {
         return boolOpt("can_ignore_sensitive_content_restrictions") to boolOpt("ignore_sensitive_content_restrictions")
     }
 
+    override suspend fun setHttpProxy(port: Int) {
+        if (port > 0) {
+            send(
+                TdApi.AddProxy(
+                    TdApi.Proxy(
+                        "127.0.0.1",
+                        port,
+                        TdApi.ProxyTypeHttp("", "", false),
+                    ),
+                    true,
+                    "guoapp",
+                ),
+            )
+        } else {
+            send(TdApi.DisableProxy())
+        }
+    }
+
     override suspend fun setSensitiveContent(enabled: Boolean) {
         send(TdApi.SetOption("ignore_sensitive_content_restrictions", TdApi.OptionValueBoolean(enabled)))
     }

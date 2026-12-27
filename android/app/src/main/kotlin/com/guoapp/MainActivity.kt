@@ -423,10 +423,7 @@ class MainActivity : FlutterActivity() {
         flutterSurfaceView.holder.addCallback(object : SurfaceHolder.Callback {
             override fun surfaceCreated(holder: SurfaceHolder) {
                 flutterSurface = holder.surface
-                // Surface 就绪后再要一次最高刷新率：部分机型在 onCreate 时
-                // 还拿不到完整的 supportedModes。
-                if (!televisionMode) preferHighRefreshRate()
-                else applySurfaceFrameRate()
+                applySurfaceFrameRate()
             }
 
             override fun surfaceChanged(
@@ -496,7 +493,17 @@ class MainActivity : FlutterActivity() {
         localProxyChannel?.dispose()
         localProxyChannel = com.guoapp.vpn.LocalProxyChannel(this, flutterEngine)
         tdlibBridge?.dispose()
-        tdlibBridge = com.guoapp.tdlib.TDLibBridge(this, flutterEngine.dartExecutor.binaryMessenger)
+        tdlibBridge = null
+        io.flutter.plugin.common.MethodChannel(
+            flutterEngine.dartExecutor.binaryMessenger,
+            "guoapp/tdlib",
+        ).setMethodCallHandler { call, result ->
+            val bridge = tdlibBridge ?: com.guoapp.tdlib.TDLibBridge(
+                this,
+                flutterEngine.dartExecutor.binaryMessenger,
+            ).also { tdlibBridge = it }
+            bridge.onMethodCall(call, result)
+        }
         flutterEngine.platformViewsController.registry.registerViewFactory(
             ExoSurfaceViewFactory.VIEW_TYPE,
             ExoSurfaceViewFactory { exoPlayer },

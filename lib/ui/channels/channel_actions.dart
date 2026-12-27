@@ -5,16 +5,20 @@ import 'package:flutter/services.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../../app_language.dart';
-import '../../channels/channel_media_cache.dart';
+import 'channel_image.dart';
 import '../../channels/tg_deeplink.dart';
 import '../../channels/tg_models.dart';
+import '../../channels/channel_playback.dart';
+import '../../channels/tg_client.dart';
 import '../../channels/tg_store.dart';
+import '../../models.dart';
 import '../app_scope.dart';
+import '../player/playback_handle.dart';
+import '../player/playback_page.dart';
 import '../sections/asmr_page.dart';
 import '../shell/app_shell.dart';
 import 'channel_image_viewer.dart';
 import 'channel_preview_page.dart';
-import 'channel_video_page.dart';
 import 'tdlib_chat_page.dart';
 import 'tdlib_login_page.dart';
 
@@ -101,10 +105,27 @@ Future<void> openChannelMedia(
     final start = photos
         .indexWhere((m) => m.id == media.id)
         .clamp(0, photos.length - 1);
-    await openPage<void>(
-      context,
-      (_) =>
-          ChannelImageViewer(images: photos, index: start, tdlib: store.tdlib),
+    final width = MediaQuery.sizeOf(context).width;
+    final dpr = MediaQuery.devicePixelRatioOf(context);
+    final tile = (width - 60) / 2;
+    final previewWidth = (tile * dpr).round().clamp(240, 1080);
+    ChannelImageBytes.instance.prefetch([
+      for (final photo in photos) photo.thumb,
+    ], tdlib: store.tdlib);
+    await Navigator.of(context, rootNavigator: true).push(
+      PageRouteBuilder<void>(
+        opaque: true,
+        transitionDuration: const Duration(milliseconds: 160),
+        reverseTransitionDuration: const Duration(milliseconds: 140),
+        pageBuilder: (_, _, _) => ChannelImageViewer(
+          images: photos,
+          index: start,
+          tdlib: store.tdlib,
+          previewWidth: previewWidth,
+        ),
+        transitionsBuilder: (_, animation, _, child) =>
+            FadeTransition(opacity: animation, child: child),
+      ),
     );
     return;
   }
@@ -153,21 +174,43 @@ Future<void> openChannelMedia(
       : target.text.split('\n').first.trim();
   AppScope.of(context).backgroundPlayback?.session?.pause();
   pauseAsmrPlayback();
-  unawaited(ChannelMediaCache.instance.prefetchVideo(playable));
-  if (media.thumb.isNotEmpty) {
-    unawaited(
-      ChannelMediaCache.instance.bytes(media.thumb, tdlib: store.tdlib),
-    );
+  final playback = ChannelPlaybackHost.store;
+  if (playback == null) return;
+  var url = playable;
+  if (url.startsWith('tdfile://')) {
+    url = await store.tdlib.preparePlayback(url);
   }
-  await openPage<void>(
-    context,
-    (_) => ChannelVideoPage(
-      title: title,
-      source: playable!,
-      tdlib: store.tdlib,
-      poster: media.thumb,
-    ),
+  if (!context.mounted) return;
+  final headers = url.startsWith('http')
+      ? {'User-Agent': TgClient.ua}
+      : const <String, String>{};
+  final drama = Drama(
+    id: 'channel:${target.channel}:${target.msgId}',
+    source: 'channel',
+    title: title,
+    cover: media.thumb,
+    episodes: 1,
   );
+  final detail = DramaDetail(drama, [
+    Episode({'id': '${target.msgId}', 'title': title, 'currentEpisode': 1}, 1),
+  ]);
+  final handle = PlaybackHandle(
+    repository: AppScope.of(context).repository,
+    store: playback,
+    detail: detail,
+    index: 0,
+    preopen: false,
+    direct: PlaybackPlan(url: url, headers: headers),
+  );
+  ChannelPlayback.attach(handle.session);
+  try {
+    await openPage<void>(
+      context,
+      (_) => PlaybackPage(store: playback, handle: handle),
+    );
+  } finally {
+    ChannelPlayback.detach(handle.session);
+  }
 }
 
 class _BotSheet extends StatefulWidget {

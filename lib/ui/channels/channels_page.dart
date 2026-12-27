@@ -1,11 +1,14 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart' show ScrollCacheExtent;
 
 import '../../app_language.dart';
 import '../../channels/tg_filter.dart';
 import '../../channels/tg_models.dart';
 import '../../channels/tg_store.dart';
+import 'channel_image.dart';
+import '../../vpn/subscription_manager.dart';
 import '../../restricted_mode.dart';
 import '../shell/app_shell.dart';
 import '../widgets/bar_button.dart';
@@ -32,6 +35,8 @@ class ChannelsPageState extends State<ChannelsPage> {
   String? _only;
   final _expanded = <String>{};
   final _add = TextEditingController();
+  final _scroll = ScrollController();
+  final _offsets = <String, double>{};
   var _bad = false;
 
   TgStore get store => widget.store;
@@ -42,18 +47,34 @@ class ChannelsPageState extends State<ChannelsPage> {
     restrictedEnabled.addListener(_changed);
     store.addListener(_changed);
     store.tdlib.addListener(_changed);
+    VpnController.instance.addListener(_proxyChanged);
     unawaited(_boot());
   }
 
   Future<void> _boot() async {
     await store.ensureLoaded();
+    if (store.tdlib.status.hasLocalSession && !store.tdlib.status.ready) {
+      await store.tdlib.start();
+    }
+    _proxyChanged();
     if (store.visible().every((c) => (store.posts[c.id] ?? const []).isEmpty)) {
       await store.refresh(null);
+    } else {
+      unawaited(store.refreshIfStale(null));
     }
   }
 
   void _changed() {
-    if (mounted) setState(() {});
+    if (!mounted || !TickerMode.of(context)) return;
+    setState(() {});
+  }
+
+  void _proxyChanged() {
+    if (!TickerMode.of(context)) return;
+    ChannelImageBytes.instance.syncProxy();
+    final vpn = VpnController.instance;
+    final port = vpn.mode != 'direct' && vpn.running ? vpn.port : 0;
+    unawaited(store.tdlib.setProxy(port));
   }
 
   @override
@@ -61,14 +82,26 @@ class ChannelsPageState extends State<ChannelsPage> {
     restrictedEnabled.removeListener(_changed);
     store.removeListener(_changed);
     store.tdlib.removeListener(_changed);
+    VpnController.instance.removeListener(_proxyChanged);
     _add.dispose();
+    _scroll.dispose();
     super.dispose();
   }
 
+  void _rememberScroll() {
+    if (_scroll.hasClients) _offsets[_only ?? ''] = _scroll.offset;
+  }
+
+  void _restoreScroll() {
+    final offset = _offsets[_only ?? ''] ?? 0;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (_scroll.hasClients) _scroll.jumpTo(offset);
+    });
+  }
+
   void reselect() {
-    final controller = PrimaryScrollController.maybeOf(context);
-    if (controller != null && controller.hasClients && controller.offset > 0) {
-      controller.animateTo(
+    if (_scroll.hasClients && _scroll.offset > 0) {
+      _scroll.animateTo(
         0,
         duration: const Duration(milliseconds: 280),
         curve: Curves.easeOutCubic,
@@ -95,40 +128,53 @@ class ChannelsPageState extends State<ChannelsPage> {
         child: Column(
           children: [
             HideTopOnScroll(
-              child: Column(
-                children: [
-                  PageHeader(
-                    title: tr('频道'),
-                    actions: [
-                      BarButton(
-                        icon: Icons.tune_rounded,
-                        tooltip: tr('频道与屏蔽规则'),
-                        onPressed: () => openPage<void>(
-                          context,
-                          (_) => ChannelManagePage(store: store),
+              frosted: false,
+              child: ColoredBox(
+                color: Theme.of(context).scaffoldBackgroundColor,
+                child: Column(
+                  children: [
+                    PageHeader(
+                      title: tr('频道'),
+                      actions: [
+                        BarButton(
+                          icon: Icons.tune_rounded,
+                          tooltip: tr('频道与屏蔽规则'),
+                          onPressed: () => openPage<void>(
+                            context,
+                            (_) => ChannelManagePage(store: store),
+                          ),
                         ),
-                      ),
-                      BarButton(
-                        icon: Icons.refresh_rounded,
-                        tooltip: tr('刷新'),
-                        onPressed: () => store.refresh(_only),
-                      ),
-                    ],
-                  ),
-                  if (visible.isNotEmpty)
-                    CategoryTabs<String>(
-                      options: [
-                        ChoiceOption('', tr('全部')),
-                        for (final c in visible)
-                          ChoiceOption(c.id, c.displayName),
+                        BarButton(
+                          icon: Icons.refresh_rounded,
+                          tooltip: tr('刷新'),
+                          onPressed: () => store.refresh(_only),
+                        ),
                       ],
-                      selected: _only ?? '',
-                      onSelected: (id) {
-                        setState(() => _only = id.isEmpty ? null : id);
-                        store.refresh(_only);
-                      },
                     ),
-                ],
+                    if (visible.isNotEmpty)
+                      CategoryTabs<String>(
+                        options: [
+                          ChoiceOption('', tr('全部')),
+                          for (final c in visible)
+                            ChoiceOption(c.id, c.displayName),
+                        ],
+                        selected: _only ?? '',
+                        onSelected: (id) {
+                          _rememberScroll();
+                          final next = id.isEmpty ? null : id;
+                          setState(() => _only = next);
+                          _restoreScroll();
+                          final missing = next == null
+                              ? store.visible().any(
+                                  (c) =>
+                                      (store.posts[c.id] ?? const []).isEmpty,
+                                )
+                              : (store.posts[next] ?? const []).isEmpty;
+                          if (missing) store.refresh(next);
+                        },
+                      ),
+                  ],
+                ),
               ),
             ),
             Expanded(
@@ -136,7 +182,7 @@ class ChannelsPageState extends State<ChannelsPage> {
                 onRefresh: () => store.refresh(_only),
                 child: NotificationListener<ScrollNotification>(
                   onNotification: (n) {
-                    if (n.metrics.pixels >= n.metrics.maxScrollExtent - 420 &&
+                    if (n.metrics.pixels >= n.metrics.maxScrollExtent - 1400 &&
                         store.hasMore(_only)) {
                       store.loadMore(_only);
                     }
@@ -161,14 +207,17 @@ class ChannelsPageState extends State<ChannelsPage> {
                           (empty || blank ? 1 : entries.length) +
                           footer;
                       return ListView.builder(
+                        controller: _scroll,
+                        key: PageStorageKey<String>('channels-${_only ?? ''}'),
                         padding: const EdgeInsets.only(bottom: 120),
+                        scrollCacheExtent: const ScrollCacheExtent.pixels(480),
                         itemCount: count,
                         itemBuilder: (context, index) {
                           if (index == 0) {
                             return Padding(
                               padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
                               child: Text(
-                                store.loading.isEmpty
+                                store.loading.isEmpty || entries.isNotEmpty
                                     ? tr('{0} 条 · 已屏蔽 {1}', [
                                         all.length,
                                         blocked,

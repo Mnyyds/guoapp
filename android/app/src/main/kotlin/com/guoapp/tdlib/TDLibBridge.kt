@@ -51,9 +51,6 @@ class TDLibBridge(
     init {
         methods.setMethodCallHandler(this)
         events.setStreamHandler(this)
-        if (hasLocalSession && credentials()?.isValid == true) {
-            scope.launch { start() }
-        }
     }
 
     fun dispose() {
@@ -175,6 +172,11 @@ class TDLibBridge(
         "localFile" -> localFile(call.argument<String>("ref").orEmpty())
         "pauseDownloads" -> {
             pauseDownloads()
+            null
+        }
+        "setProxy" -> {
+            val port = call.argument<Int>("port") ?: 0
+            engine?.setHttpProxy(port)
             null
         }
         else -> throw IllegalArgumentException("未知方法 ${call.method}")

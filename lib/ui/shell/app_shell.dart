@@ -26,6 +26,7 @@ import '../follow/follow_page.dart';
 import '../history/history_page.dart';
 import '../channels/channels_page.dart';
 import '../mine/mine_page.dart';
+import '../channels/channel_image.dart';
 import '../../channels/channel_playback.dart';
 import '../../channels/tg_store.dart';
 import '../sections/asmr_page.dart';
@@ -114,7 +115,8 @@ class AppShellState extends State<AppShell>
   final _pagesKey = GlobalKey();
   final _explore = GlobalKey<ExplorePageState>();
   final _channels = GlobalKey<ChannelsPageState>();
-  late final _channelStore = TgStore.shared();
+  TgStore? _channelStore;
+  TgStore get _channelsStore => _channelStore ??= TgStore.shared();
   late final _bars = AnimationController(vsync: this);
   late var _tab = widget.store.canBrowse ? AppTab.explore : AppTab.follow;
   late final _visitedTabs = <AppTab>{_tab};
@@ -146,6 +148,7 @@ class AppShellState extends State<AppShell>
   @override
   void initState() {
     super.initState();
+    ChannelPlaybackHost.store = widget.store;
     loadNavPrefs();
     mergeFavorites.addListener(_mergeChanged);
     restrictedEnabled.addListener(_restrictedChanged);
@@ -367,7 +370,11 @@ class AppShellState extends State<AppShell>
     if (tab == AppTab.follow) _followUpdater?.trigger();
     if (tab != AppTab.channels) {
       ChannelPlayback.pauseAll();
-      unawaited(_channelStore.tdlib.pauseDownloads());
+      ChannelImageBytes.instance.pause();
+      final store = _channelStore;
+      if (store != null) unawaited(store.tdlib.pauseDownloads());
+    } else {
+      ChannelImageBytes.instance.resume();
     }
   }
 
@@ -498,7 +505,10 @@ class AppShellState extends State<AppShell>
 
   Widget _root(AppTab tab) => switch (tab) {
     AppTab.explore => ExplorePage(key: _explore, store: widget.store),
-    AppTab.channels => ChannelsPage(key: _channels, store: _channelStore),
+    AppTab.channels => TickerMode(
+      enabled: _tab == AppTab.channels,
+      child: ChannelsPage(key: _channels, store: _channelsStore),
+    ),
     AppTab.anime => SectionPage(
       store: widget.store,
       anime: true,

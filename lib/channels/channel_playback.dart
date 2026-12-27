@@ -1,19 +1,22 @@
-import 'package:media_kit/media_kit.dart';
+import '../local_store.dart';
+import '../playback_session.dart';
 
-/// Active channel video players. The shell pauses them when the user leaves
-/// the channels tab so they do not keep decoding beside drama or ASMR.
+class ChannelPlaybackHost {
+  static LocalStore? store;
+}
+
 class ChannelPlayback {
   ChannelPlayback._();
 
-  static final _players = <Player>{};
+  static final _sessions = <PlaybackSession>{};
 
-  static void attach(Player player) => _players.add(player);
+  static void attach(PlaybackSession session) => _sessions.add(session);
 
-  static void detach(Player player) => _players.remove(player);
+  static void detach(PlaybackSession session) => _sessions.remove(session);
 
   static void pauseAll() {
-    for (final player in List<Player>.of(_players)) {
-      player.pause();
+    for (final session in List<PlaybackSession>.of(_sessions)) {
+      session.pause();
     }
   }
 }

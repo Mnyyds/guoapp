@@ -1,6 +1,5 @@
 import 'package:flutter/material.dart';
 
-import '../../channels/channel_media_cache.dart';
 import '../../channels/tdlib_bridge.dart';
 import '../../channels/tg_models.dart';
 import 'channel_image.dart';
@@ -11,11 +10,13 @@ class ChannelImageViewer extends StatefulWidget {
     required this.images,
     required this.index,
     required this.tdlib,
+    required this.previewWidth,
   });
 
   final List<TgMedia> images;
   final int index;
   final TdlibBridge tdlib;
+  final int previewWidth;
 
   @override
   State<ChannelImageViewer> createState() => _ChannelImageViewerState();
@@ -35,11 +36,7 @@ class _ChannelImageViewerState extends State<ChannelImageViewer> {
   @override
   void initState() {
     super.initState();
-    ChannelMediaCache.instance.prefetchAround(
-      _urls,
-      widget.index,
-      tdlib: widget.tdlib,
-    );
+    ChannelImageBytes.instance.prefetch(_urls, tdlib: widget.tdlib);
   }
 
   @override
@@ -62,20 +59,21 @@ class _ChannelImageViewerState extends State<ChannelImageViewer> {
         itemCount: widget.images.length,
         onPageChanged: (i) {
           setState(() => _index = i);
-          ChannelMediaCache.instance.prefetchAround(
-            _urls,
-            i,
-            tdlib: widget.tdlib,
-          );
+          ChannelImageBytes.instance.prefetch(_urls, tdlib: widget.tdlib);
         },
         itemBuilder: (context, i) {
+          final url = _urls[i];
           return RepaintBoundary(
             child: InteractiveViewer(
               child: Center(
-                child: ChannelImage(
-                  url: _urls[i],
-                  tdlib: widget.tdlib,
-                  fit: BoxFit.contain,
+                child: Hero(
+                  tag: 'channel-image-$url',
+                  child: ChannelImage(
+                    url: url,
+                    tdlib: widget.tdlib,
+                    fit: BoxFit.contain,
+                    decodeWidth: null,
+                  ),
                 ),
               ),
             ),

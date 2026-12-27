@@ -75,7 +75,8 @@ class PlaybackHandle {
     bool autoplay = true,
     bool preopen = true,
     bool television = false,
-  }) {
+    PlaybackPlan? direct,
+  }) : direct = direct {
     final preferences = store.playbackPreferences;
     _bufferMode = preferences.bufferMode;
     final decoder = preferences.televisionDecoder;
@@ -105,10 +106,13 @@ class PlaybackHandle {
       index: index,
       position: position,
       autoplay: autoplay,
+      direct: direct,
     );
   }
 
-  PlaybackHandle.forSession(this.session);
+  final PlaybackPlan? direct;
+
+  PlaybackHandle.forSession(this.session) : direct = null;
 
   late final PlaybackSession session;
   PlaybackBufferMode _bufferMode = PlaybackBufferMode.standard;

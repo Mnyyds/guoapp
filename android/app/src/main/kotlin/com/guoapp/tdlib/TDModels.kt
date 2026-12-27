@@ -228,6 +228,7 @@ interface TDEngine : TDFileStreamSource {
     suspend fun download(fileId: Int): java.io.File
     suspend fun sensitiveContent(): Pair<Boolean, Boolean>
     suspend fun setSensitiveContent(enabled: Boolean)
+    suspend fun setHttpProxy(port: Int) {}
     suspend fun checkInvite(inviteLink: String): TDInviteInfo
     suspend fun joinInvite(inviteLink: String): TDChat
     suspend fun getPost(chatId: Long, channel: String, msgId: Int): TGPost? = null

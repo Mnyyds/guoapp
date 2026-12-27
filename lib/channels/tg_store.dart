@@ -7,7 +7,7 @@ import 'package:path/path.dart' as path;
 import 'package:path_provider/path_provider.dart';
 
 import '../restricted_mode.dart';
-import 'channel_media_cache.dart';
+import '../ui/channels/channel_image.dart';
 import 'tdlib_bridge.dart';
 import 'tg_client.dart';
 import 'tg_filter.dart';
@@ -31,6 +31,7 @@ class TgStore extends ChangeNotifier {
   final needsTdLogin = <String>{};
   final tdRestricted = <String>{};
   final loading = <String>{};
+  final fetchedAt = <String, int>{};
   final rules = <TgRule>[];
   TgFilterMode mode = TgFilterMode.fold;
   bool heuristics = true;
@@ -216,6 +217,18 @@ class TgStore extends ChangeNotifier {
   }
 
   Future<void> refresh(String? only) => load(only, more: false);
+
+  Future<void> refreshIfStale(String? only) async {
+    await ensureLoaded();
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final stale = visible().any((c) {
+      if (only != null && c.id != only) return false;
+      final at = fetchedAt[c.id] ?? 0;
+      return now - at > const Duration(minutes: 10).inMilliseconds;
+    });
+    if (stale) await refresh(only);
+  }
+
   Future<void> loadMore(String? only) => load(only, more: true);
 
   Future<void> load(String? only, {required bool more}) async {
@@ -314,11 +327,14 @@ class TgStore extends ChangeNotifier {
     }
     _invalidateVerdicts();
     before[c.id] = page.before;
+    fetchedAt[c.id] = DateTime.now().millisecondsSinceEpoch;
     unawaited(_savePosts(c.id));
-    ChannelMediaCache.instance.prefetchPosts(incoming, tdlib: tdlib);
-    if (c.avatar.isNotEmpty) {
-      unawaited(ChannelMediaCache.instance.prefetch([c.avatar], tdlib: tdlib));
-    }
+    ChannelImageBytes.instance.prefetch([
+      for (final post in incoming)
+        for (final media in post.media)
+          if (media.thumb.isNotEmpty) media.thumb,
+      if (c.avatar.isNotEmpty) c.avatar,
+    ], tdlib: tdlib);
   }
 
   void addRule(TgRule rule) {

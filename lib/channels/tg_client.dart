@@ -1,8 +1,14 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter/foundation.dart';
+
+import 'channel_http.dart';
 import 'tg_models.dart';
 import 'tg_parser.dart';
+
+TgChannelPage parseTelegramPreview((String, String) input) =>
+    TgParser.page(input.$1, input.$2);
 
 class TgClient {
   TgClient({this.base = 'https://t.me'});
@@ -32,7 +38,7 @@ class TgClient {
         previewUnavailable: true,
       );
     }
-    return TgParser.page(html, channel);
+    return compute(parseTelegramPreview, (html, channel));
   }
 
   Future<TgPost?> post(String channel, int id) async {
@@ -49,7 +55,7 @@ class TgClient {
       final hit = await stub(url);
       return hit;
     }
-    final client = HttpClient()..userAgent = ua;
+    final client = channelHttpClient();
     try {
       final req = await client.getUrl(Uri.parse(url));
       req.headers.set(

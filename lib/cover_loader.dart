@@ -61,6 +61,13 @@ abstract final class CoverLoader {
     return request;
   }
 
+  static CoverRequest enqueue(Future<CoverAsset> Function() start) {
+    final request = CoverRequest._(start);
+    _waiting.add(request);
+    _drain();
+    return request;
+  }
+
   static void _drain() {
     while (_running < _limit && _waiting.isNotEmpty) {
       final next = _waiting.removeLast();

@@ -29,6 +29,18 @@ class _FlakyRepository extends FakeRepository {
 void main() {
   final episode = Episode(const {'currentEpisode': 1}, 1);
 
+  test('direct plan skips source resolve', () async {
+    final repository = _FlakyRepository();
+    final loader = PlaybackLoader(
+      repository,
+      retryDelay: Duration.zero,
+      direct: const PlaybackPlan(url: 'http://127.0.0.1:9/tdfile/1'),
+    );
+    final plan = await loader.load(drama('channel'), episode);
+    expect(plan?.url, 'http://127.0.0.1:9/tdfile/1');
+    expect(repository.resolveCalls, 0);
+  });
+
   test('resolve failure retries once then succeeds', () async {
     final repository = _FlakyRepository()..failuresLeft = 1;
     final loader = PlaybackLoader(repository, retryDelay: Duration.zero);

@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 
@@ -5,8 +7,10 @@ import '../../app_language.dart';
 import '../../channels/tg_deeplink.dart';
 import '../../channels/tg_filter.dart';
 import '../../channels/tg_models.dart';
+import '../../channels/channel_media_cache.dart';
 import '../../channels/tg_store.dart';
 import '../theme/app_theme.dart';
+import '../widgets/cover_image.dart';
 import '../widgets/group_card.dart';
 import 'channel_actions.dart';
 import 'channel_image.dart';
@@ -42,222 +46,236 @@ class _ChannelPostCardState extends State<ChannelPostCard> {
     final colors = Theme.of(context).colorScheme;
     final name = widget.channel?.displayName ?? '@${p.channel}';
     final long = p.text.length > 260 || '\n'.allMatches(p.text).length > 7;
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
-      child: Material(
-        color: colors.surfaceContainer.withValues(alpha: capsuleAlpha),
-        shape: smoothShape(
-          18,
-          side: BorderSide(
-            color: widget.focused
-                ? colors.primary
-                : colors.outlineVariant.withValues(alpha: .35),
+    return RepaintBoundary(
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
+        child: DecoratedBox(
+          decoration: BoxDecoration(
+            color: colors.surfaceContainer,
+            borderRadius: BorderRadius.circular(18),
+            border: Border.all(
+              color: widget.focused
+                  ? colors.primary
+                  : colors.outlineVariant.withValues(alpha: .35),
+            ),
           ),
-        ),
-        clipBehavior: Clip.antiAlias,
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(12, 12, 12, 8),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Row(
-                children: [
-                  ClipOval(
-                    child: SizedBox.square(
-                      dimension: 36,
-                      child: widget.channel?.avatar.isNotEmpty == true
-                          ? ChannelImage(
-                              url: widget.channel!.avatar,
-                              tdlib: widget.store.tdlib,
-                              cacheWidth: 96,
-                            )
-                          : ColoredBox(
-                              color: colors.primary.withValues(alpha: .15),
-                              child: Center(child: Text(name.characters.first)),
-                            ),
-                    ),
-                  ),
-                  const SizedBox(width: 10),
-                  Expanded(
-                    child: Text(
-                      name,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: Theme.of(context).textTheme.titleSmall?.copyWith(
-                        color: colors.primary,
-                        fontWeight: FontWeight.w600,
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(12, 12, 12, 8),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    ClipOval(
+                      child: SizedBox.square(
+                        dimension: 36,
+                        child: widget.channel?.avatar.isNotEmpty == true
+                            ? ChannelImage(
+                                url: widget.channel!.avatar,
+                                tdlib: widget.store.tdlib,
+                                decodeWidth: 96,
+                              )
+                            : ColoredBox(
+                                color: colors.primary.withValues(alpha: .15),
+                                child: Center(
+                                  child: Text(name.characters.first),
+                                ),
+                              ),
                       ),
                     ),
-                  ),
-                  if (widget.channel?.isAdult == true)
-                    Padding(
-                      padding: const EdgeInsets.only(left: 6),
+                    const SizedBox(width: 10),
+                    Expanded(
                       child: Text(
-                        '18+',
-                        style: TextStyle(
-                          color: colors.error,
-                          fontWeight: FontWeight.w700,
-                          fontSize: 11,
+                        name,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: Theme.of(context).textTheme.titleSmall?.copyWith(
+                          color: colors.primary,
+                          fontWeight: FontWeight.w600,
                         ),
                       ),
                     ),
-                  if (widget.blocked)
-                    Padding(
-                      padding: const EdgeInsets.only(left: 6),
-                      child: Text(
-                        tr('已屏蔽'),
-                        style: TextStyle(
-                          color: colors.onSurfaceVariant,
-                          fontSize: 11,
-                        ),
-                      ),
-                    ),
-                ],
-              ),
-              if (p.forwardedFrom.isNotEmpty)
-                Padding(
-                  padding: const EdgeInsets.only(top: 8),
-                  child: Text(
-                    tr('转发自 {0}', [p.forwardedFrom]),
-                    style: TextStyle(
-                      color: colors.onSurfaceVariant,
-                      fontSize: 12,
-                    ),
-                  ),
-                ),
-              if (p.text.isNotEmpty) ...[
-                const SizedBox(height: 8),
-                Text.rich(
-                  _linkify(context, p),
-                  maxLines: _expanded ? null : 8,
-                  overflow: _expanded
-                      ? TextOverflow.visible
-                      : TextOverflow.ellipsis,
-                ),
-                if (!_expanded && long)
-                  TextButton(
-                    onPressed: () => setState(() => _expanded = true),
-                    child: Text(tr('全文')),
-                  ),
-              ],
-              if (p.media.isNotEmpty) ...[
-                const SizedBox(height: 8),
-                _MediaGrid(post: p, store: widget.store, chatId: widget.chatId),
-              ],
-              if (p.preview != null &&
-                  (p.preview!.title.isNotEmpty || p.preview!.desc.isNotEmpty))
-                Padding(
-                  padding: const EdgeInsets.only(top: 8),
-                  child: InkWell(
-                    onTap: () =>
-                        routeChannelUrl(context, widget.store, p.preview!.url),
-                    child: Row(
-                      children: [
-                        Container(width: 3, height: 54, color: colors.primary),
-                        const SizedBox(width: 8),
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              if (p.preview!.site.isNotEmpty)
-                                Text(
-                                  p.preview!.site,
-                                  style: TextStyle(
-                                    color: colors.primary,
-                                    fontSize: 12,
-                                  ),
-                                ),
-                              if (p.preview!.title.isNotEmpty)
-                                Text(
-                                  p.preview!.title,
-                                  maxLines: 2,
-                                  overflow: TextOverflow.ellipsis,
-                                ),
-                              if (p.preview!.desc.isNotEmpty)
-                                Text(
-                                  p.preview!.desc,
-                                  maxLines: 3,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: TextStyle(
-                                    color: colors.onSurfaceVariant,
-                                    fontSize: 12,
-                                  ),
-                                ),
-                            ],
+                    if (widget.channel?.isAdult == true)
+                      Padding(
+                        padding: const EdgeInsets.only(left: 6),
+                        child: Text(
+                          '18+',
+                          style: TextStyle(
+                            color: colors.error,
+                            fontWeight: FontWeight.w700,
+                            fontSize: 11,
                           ),
                         ),
-                      ],
-                    ),
-                  ),
+                      ),
+                    if (widget.blocked)
+                      Padding(
+                        padding: const EdgeInsets.only(left: 6),
+                        child: Text(
+                          tr('已屏蔽'),
+                          style: TextStyle(
+                            color: colors.onSurfaceVariant,
+                            fontSize: 11,
+                          ),
+                        ),
+                      ),
+                  ],
                 ),
-              for (final b in p.buttons)
-                Padding(
-                  padding: const EdgeInsets.only(top: 6),
-                  child: SizedBox(
-                    width: double.infinity,
-                    child: OutlinedButton(
-                      onPressed: () =>
-                          routeChannelUrl(context, widget.store, b.url),
-                      child: Text(b.text),
-                    ),
-                  ),
-                ),
-              Row(
-                children: [
-                  Text(
-                    _fmtDate(p.date),
-                    style: TextStyle(
-                      color: colors.onSurfaceVariant,
-                      fontSize: 12,
-                    ),
-                  ),
-                  if (p.views.isNotEmpty) ...[
-                    const SizedBox(width: 12),
-                    Icon(
-                      Icons.visibility_outlined,
-                      size: 14,
-                      color: colors.onSurfaceVariant,
-                    ),
-                    const SizedBox(width: 3),
-                    Text(
-                      p.views,
+                if (p.forwardedFrom.isNotEmpty)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 8),
+                    child: Text(
+                      tr('转发自 {0}', [p.forwardedFrom]),
                       style: TextStyle(
                         color: colors.onSurfaceVariant,
                         fontSize: 12,
                       ),
                     ),
-                  ],
-                  const Spacer(),
-                  PopupMenuButton<String>(
-                    onSelected: (value) async {
-                      switch (value) {
-                        case 'block':
-                          await showChannelSuggest(context, widget.store, p);
-                        case 'link':
-                          await copyText(context, p.permalink);
-                        case 'text':
-                          await copyText(context, p.text);
-                        case 'tg':
-                          await openExternalTelegram(
-                            p.permalink,
-                            preferApp: true,
-                          );
-                      }
-                    },
-                    itemBuilder: (_) => [
-                      PopupMenuItem(value: 'block', child: Text(tr('加入屏蔽…'))),
-                      PopupMenuItem(value: 'link', child: Text(tr('复制链接'))),
-                      if (p.text.isNotEmpty)
-                        PopupMenuItem(value: 'text', child: Text(tr('复制文字'))),
-                      PopupMenuItem(
-                        value: 'tg',
-                        child: Text(tr('在 Telegram 中打开')),
-                      ),
-                    ],
+                  ),
+                if (p.text.isNotEmpty) ...[
+                  const SizedBox(height: 8),
+                  Text.rich(
+                    _linkify(context, p),
+                    maxLines: _expanded ? null : 8,
+                    overflow: _expanded
+                        ? TextOverflow.visible
+                        : TextOverflow.ellipsis,
+                  ),
+                  if (!_expanded && long)
+                    TextButton(
+                      onPressed: () => setState(() => _expanded = true),
+                      child: Text(tr('全文')),
+                    ),
+                ],
+                if (p.media.isNotEmpty) ...[
+                  const SizedBox(height: 8),
+                  _MediaGrid(
+                    post: p,
+                    store: widget.store,
+                    chatId: widget.chatId,
                   ),
                 ],
-              ),
-            ],
+                if (p.preview != null &&
+                    (p.preview!.title.isNotEmpty || p.preview!.desc.isNotEmpty))
+                  Padding(
+                    padding: const EdgeInsets.only(top: 8),
+                    child: InkWell(
+                      onTap: () => routeChannelUrl(
+                        context,
+                        widget.store,
+                        p.preview!.url,
+                      ),
+                      child: Row(
+                        children: [
+                          Container(
+                            width: 3,
+                            height: 54,
+                            color: colors.primary,
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                if (p.preview!.site.isNotEmpty)
+                                  Text(
+                                    p.preview!.site,
+                                    style: TextStyle(
+                                      color: colors.primary,
+                                      fontSize: 12,
+                                    ),
+                                  ),
+                                if (p.preview!.title.isNotEmpty)
+                                  Text(
+                                    p.preview!.title,
+                                    maxLines: 2,
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
+                                if (p.preview!.desc.isNotEmpty)
+                                  Text(
+                                    p.preview!.desc,
+                                    maxLines: 3,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      color: colors.onSurfaceVariant,
+                                      fontSize: 12,
+                                    ),
+                                  ),
+                              ],
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                for (final b in p.buttons)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 6),
+                    child: SizedBox(
+                      width: double.infinity,
+                      child: OutlinedButton(
+                        onPressed: () =>
+                            routeChannelUrl(context, widget.store, b.url),
+                        child: Text(b.text),
+                      ),
+                    ),
+                  ),
+                Row(
+                  children: [
+                    Text(
+                      _fmtDate(p.date),
+                      style: TextStyle(
+                        color: colors.onSurfaceVariant,
+                        fontSize: 12,
+                      ),
+                    ),
+                    if (p.views.isNotEmpty) ...[
+                      const SizedBox(width: 12),
+                      Icon(
+                        Icons.visibility_outlined,
+                        size: 14,
+                        color: colors.onSurfaceVariant,
+                      ),
+                      const SizedBox(width: 3),
+                      Text(
+                        p.views,
+                        style: TextStyle(
+                          color: colors.onSurfaceVariant,
+                          fontSize: 12,
+                        ),
+                      ),
+                    ],
+                    const Spacer(),
+                    PopupMenuButton<String>(
+                      onSelected: (value) async {
+                        switch (value) {
+                          case 'block':
+                            await showChannelSuggest(context, widget.store, p);
+                          case 'link':
+                            await copyText(context, p.permalink);
+                          case 'text':
+                            await copyText(context, p.text);
+                          case 'tg':
+                            await openExternalTelegram(
+                              p.permalink,
+                              preferApp: true,
+                            );
+                        }
+                      },
+                      itemBuilder: (_) => [
+                        PopupMenuItem(value: 'block', child: Text(tr('加入屏蔽…'))),
+                        PopupMenuItem(value: 'link', child: Text(tr('复制链接'))),
+                        if (p.text.isNotEmpty)
+                          PopupMenuItem(value: 'text', child: Text(tr('复制文字'))),
+                        PopupMenuItem(
+                          value: 'tg',
+                          child: Text(tr('在 Telegram 中打开')),
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+              ],
+            ),
           ),
         ),
       ),
@@ -343,14 +361,7 @@ class _MediaGrid extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final media = post.media;
-    if (media.length == 1) {
-      return _cell(
-        context,
-        0,
-        aspect: media[0].kind == TgMediaKind.photo ? 4 / 3 : 16 / 9,
-      );
-    }
-    final cols = media.length <= 4 ? 2 : 3;
+    const cols = 2;
     return Column(
       children: [
         for (var i = 0; i < media.length; i += cols)
@@ -374,55 +385,63 @@ class _MediaGrid extends StatelessWidget {
     );
   }
 
+  int _tileDecodeWidth(BuildContext context) {
+    final tile = (MediaQuery.sizeOf(context).width - 60) / 2;
+    return (tile * MediaQuery.devicePixelRatioOf(context)).round().clamp(
+      160,
+      1200,
+    );
+  }
+
   Widget _cell(BuildContext context, int index, {required double aspect}) {
     final m = post.media[index];
     final video = m.kind != TgMediaKind.photo;
+    final playable = m.video;
+    if (video && playable != null && playable.startsWith('http')) {
+      ChannelMediaCache.instance.warmVideo(playable);
+    }
     return AspectRatio(
       aspectRatio: aspect,
       child: InkWell(
         onTap: () =>
             openChannelMedia(context, store, post, index, chatId: chatId),
-        child: ClipRRect(
-          borderRadius: BorderRadius.circular(8),
-          child: Stack(
-            fit: StackFit.expand,
-            children: [
-              ChannelImage(
+        child: Stack(
+          fit: StackFit.expand,
+          children: [
+            Hero(
+              tag: 'channel-image-${m.thumb}',
+              child: ChannelImage(
                 url: m.thumb,
                 tdlib: store.tdlib,
-                blur: m.spoiler,
-                cacheWidth: 720,
+                decodeWidth: _tileDecodeWidth(context),
               ),
-              if (video)
-                const Center(
-                  child: Icon(Icons.play_circle, color: Colors.white, size: 44),
-                ),
-              if (video && m.duration > 0)
-                Positioned(
-                  right: 6,
-                  bottom: 6,
-                  child: DecoratedBox(
-                    decoration: BoxDecoration(
-                      color: Colors.black54,
-                      borderRadius: BorderRadius.circular(99),
+            ),
+            if (video)
+              const Center(
+                child: Icon(Icons.play_circle, color: Colors.white, size: 44),
+              ),
+            if (video && m.duration > 0)
+              Positioned(
+                right: 6,
+                bottom: 6,
+                child: DecoratedBox(
+                  decoration: BoxDecoration(
+                    color: Colors.black54,
+                    borderRadius: BorderRadius.circular(99),
+                  ),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 6,
+                      vertical: 2,
                     ),
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 6,
-                        vertical: 2,
-                      ),
-                      child: Text(
-                        _clock(m.duration),
-                        style: const TextStyle(
-                          color: Colors.white,
-                          fontSize: 11,
-                        ),
-                      ),
+                    child: Text(
+                      _clock(m.duration),
+                      style: const TextStyle(color: Colors.white, fontSize: 11),
                     ),
                   ),
                 ),
-            ],
-          ),
+              ),
+          ],
         ),
       ),
     );
