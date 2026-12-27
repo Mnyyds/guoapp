@@ -271,11 +271,47 @@ class TdlibBridge extends ChangeNotifier {
     );
   }
 
-  Future<String> downloadFile(String ref) async =>
-      await _invoke('downloadFile', {'ref': ref}) as String;
+  Future<String> downloadFile(
+    String ref, {
+    String? channel,
+    int? msgId,
+    int index = 0,
+  }) async =>
+      await _invoke('downloadFile', {
+            'ref': ref,
+            'channel': channel,
+            'msgId': msgId,
+            'index': index,
+          })
+          as String;
 
-  Future<String> preparePlayback(String ref) async =>
-      await _invoke('preparePlayback', {'ref': ref}) as String;
+  Future<String> preparePlayback(
+    String ref, {
+    String? channel,
+    int? msgId,
+    int index = 0,
+  }) async =>
+      await _invoke('preparePlayback', {
+            'ref': ref,
+            'channel': channel,
+            'msgId': msgId,
+            'index': index,
+          })
+          as String;
+
+  Future<void> releasePlayback(String ref) async {
+    final id = int.tryParse(
+      ref.contains('/tdfile/')
+          ? ref.split('/tdfile/').last.split('?').first
+          : ref.replaceFirst('tdfile://', '').split('?').first.split('/').first,
+    );
+    if (id == null) return;
+    try {
+      await _invoke('releasePlayback', {'id': id});
+    } catch (e) {
+      debugPrint('tdlib releasePlayback: $e');
+    }
+  }
 
   Future<String?> localFile(String ref) async =>
       await _invoke('localFile', {'ref': ref}) as String?;

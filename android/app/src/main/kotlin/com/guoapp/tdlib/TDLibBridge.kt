@@ -175,10 +175,22 @@ class TDLibBridge(
         "downloadFile" -> {
             val ref = TDFileRef.parse(call.argument<String>("ref")) ?: throw IllegalArgumentException("无效的 TDLib 文件地址")
             if (auth.isStarting) waitUntilSettled()
-            val file = withContext(Dispatchers.IO) { requireReady().download(ref.id) }
+            val id = freshFileId(ref, call.argument<String>("channel"), call.argument<Int>("msgId"), call.argument<Int>("index") ?: 0)
+            val file = withContext(Dispatchers.IO) { requireReady().download(id) }
             file.absolutePath
         }
-        "preparePlayback" -> preparePlayback(call.argument<String>("ref").orEmpty())
+        "preparePlayback" -> preparePlayback(
+            call.argument<String>("ref").orEmpty(),
+            call.argument<String>("channel"),
+            call.argument<Int>("msgId"),
+            call.argument<Int>("index") ?: 0,
+        )
+        "releasePlayback" -> {
+            val id = call.argument<Int>("id") ?: 0
+            sessions.remove(id)
+            streamingIds.remove(id)
+            null
+        }
         "localFile" -> localFile(call.argument<String>("ref").orEmpty())
         "pauseDownloads" -> {
             pauseDownloads()
@@ -404,12 +416,98 @@ class TDLibBridge(
     }
 
     private val streamingIds = java.util.concurrent.ConcurrentHashMap.newKeySet<Int>()
+    private val sessions = java.util.concurrent.ConcurrentHashMap<Int, TDStreamSession>()
 
     private fun pauseDownloads() {
+        if (sessions.isNotEmpty()) return
         val e = engine ?: return
         for (id in streamingIds) {
             scope.launch { runCatching { e.cancelDownload(id) } }
         }
+    }
+
+    private suspend fun fileStateOrNull(id: Int): TDFileState? {
+        if (id <= 0) return null
+        return runCatching { withContext(Dispatchers.IO) { requireReady().fileState(id) } }.getOrNull()
+    }
+
+    private suspend fun idFromPost(channel: String?, msgId: Int?, index: Int): Int? {
+        if (channel.isNullOrBlank() || msgId == null || msgId <= 0) return null
+        val engine = requireReady()
+        val post = withContext(Dispatchers.IO) { engine.getPost(0L, channel, msgId) }
+        val media = post?.media?.getOrNull(index) ?: post?.media?.firstOrNull()
+        val fresh = TDFileRef.parse(media?.video ?: media?.thumb) ?: return null
+        if (fileStateOrNull(fresh.id) != null) return fresh.id
+        if (fresh.remote.isNotBlank() && engine is TDLibJniEngine) {
+            val remoteId = runCatching { withContext(Dispatchers.IO) { engine.remoteFileId(fresh.remote) } }.getOrNull()
+            if (remoteId != null && fileStateOrNull(remoteId) != null) return remoteId
+        }
+        return null
+    }
+
+    private suspend fun freshFileId(ref: TDFileRef, channel: String?, msgId: Int?, index: Int): Int {
+        val engine = requireReady()
+        idFromPost(channel, msgId, index)?.let { return it }
+        val known = fileStateOrNull(ref.id)
+        if (known != null && (ref.remote.isBlank() || known.remote.isBlank() || known.remote == ref.remote)) {
+            return ref.id
+        }
+        if (ref.remote.isNotBlank() && engine is TDLibJniEngine) {
+            val remoteId = runCatching { withContext(Dispatchers.IO) { engine.remoteFileId(ref.remote) } }.getOrNull()
+            if (remoteId != null && fileStateOrNull(remoteId) != null) return remoteId
+        }
+        throw IllegalStateException("404 Not Found")
+    }
+
+    private fun streamUrl(
+        id: Int,
+        mime: String,
+        remote: String,
+        channel: String?,
+        msgId: Int?,
+        index: Int,
+    ): String {
+        val q = StringBuilder("mime=${java.net.URLEncoder.encode(mime, "UTF-8")}")
+        if (remote.isNotBlank()) q.append("&r=${java.net.URLEncoder.encode(remote, "UTF-8")}")
+        if (!channel.isNullOrBlank()) q.append("&c=${java.net.URLEncoder.encode(channel, "UTF-8")}")
+        if (msgId != null && msgId > 0) q.append("&m=$msgId")
+        q.append("&i=$index")
+        return "http://127.0.0.1:$streamPort/tdfile/$id?$q"
+    }
+
+    private data class StreamTarget(
+        val id: Int,
+        val mime: String,
+        val remote: String,
+        val channel: String?,
+        val msgId: Int?,
+        val index: Int,
+    )
+
+    private fun parseStreamTarget(path: String): StreamTarget? {
+        val id = path.substringAfter("/tdfile/").substringBefore('?').toIntOrNull() ?: return null
+        var mime = "video/mp4"
+        var remote = ""
+        var channel: String? = null
+        var msgId: Int? = null
+        var index = 0
+        val q = path.substringAfter('?', "")
+        if (q.isNotEmpty()) {
+            for (pair in q.split('&')) {
+                val cut = pair.indexOf('=')
+                if (cut <= 0) continue
+                val key = pair.substring(0, cut)
+                val value = runCatching { java.net.URLDecoder.decode(pair.substring(cut + 1), "UTF-8") }.getOrElse { pair.substring(cut + 1) }
+                when (key) {
+                    "mime" -> if (value.isNotBlank()) mime = value
+                    "r" -> remote = value
+                    "c" -> channel = value
+                    "m" -> msgId = value.toIntOrNull()
+                    "i" -> index = value.toIntOrNull() ?: 0
+                }
+            }
+        }
+        return StreamTarget(id, mime, remote, channel, msgId, index)
     }
 
     private suspend fun localFile(ref: String): String? {
@@ -419,15 +517,19 @@ class TDLibBridge(
         return st.path.takeIf { st.completed && it.isNotEmpty() }
     }
 
-    private suspend fun preparePlayback(raw: String): String {
+    private suspend fun preparePlayback(raw: String, channel: String?, msgId: Int?, index: Int): String {
         if (raw.startsWith("http://") || raw.startsWith("https://") || raw.startsWith("file://")) return raw
-        val ref = TDFileRef.parse(raw) ?: throw IllegalArgumentException("无效的播放地址")
+        val parsed = TDFileRef.parse(raw) ?: throw IllegalArgumentException("无效的播放地址")
         if (auth.isStarting) waitUntilSettled()
         val e = requireReady()
-        val st = withContext(Dispatchers.IO) { e.fileState(ref.id) }
+        val id = freshFileId(parsed, channel, msgId, index)
+        val st = fileStateOrNull(id) ?: throw IllegalStateException("404 Not Found")
+        val ref = TDFileRef(id, parsed.mime, parsed.streaming, parsed.size, parsed.remote.ifBlank { st.remote })
         if (st.completed && st.path.isNotEmpty()) return "file://${st.path}"
+        sessions[ref.id] = TDStreamSession(ref, e)
+        withContext(Dispatchers.IO) { e.requestDownload(ref.id, 0L, 0L, 32) }
         ensureStreamServer()
-        return "http://127.0.0.1:$streamPort/tdfile/${ref.id}?mime=${java.net.URLEncoder.encode(ref.mime, "UTF-8")}"
+        return streamUrl(ref.id, ref.mime, ref.remote.ifBlank { st.remote }, channel, msgId, index)
     }
 
     private fun ensureStreamServer() {
@@ -455,17 +557,53 @@ class TDLibBridge(
                 if (i > 0) headers[line.substring(0, i).trim().lowercase()] = line.substring(i + 1).trim()
             }
             val path = request.split(' ').getOrNull(1).orEmpty()
-            val id = path.substringAfter("/tdfile/").substringBefore('?').toIntOrNull()
-            if (id != null) streamingIds.add(id)
+            val target = parseStreamTarget(path)
             val out = client.getOutputStream()
-            if (id == null) {
+            if (target == null) {
                 writeStatus(out, 404, "Not Found")
                 return
             }
             try {
                 val engine = engine ?: throw TDException.NotLoggedIn()
-                val session = TDStreamSession(TDFileRef(id), engine)
-                val total = runBlocking { session.totalLength() }
+                var id = target.id
+                var local = runBlocking { fileStateOrNull(id) }
+                if (local == null || (target.remote.isNotBlank() && local.remote.isNotBlank() && local.remote != target.remote)) {
+                    id = runBlocking {
+                        freshFileId(
+                            TDFileRef(target.id, target.mime, true, 0L, target.remote),
+                            target.channel,
+                            target.msgId,
+                            target.index,
+                        )
+                    }
+                    local = runBlocking { fileStateOrNull(id) }
+                }
+                if (local == null) {
+                    writeStatus(out, 404, "Not Found")
+                    return
+                }
+                streamingIds.add(id)
+                if (local.completed && local.path.isNotEmpty()) {
+                    serveLocal(out, java.io.File(local.path), headers["range"])
+                    return
+                }
+                var session = sessions.getOrPut(id) { TDStreamSession(TDFileRef(id, target.mime, true, 0L, target.remote), engine) }
+                val total = try {
+                    runBlocking { session.totalLength() }
+                } catch (first: Throwable) {
+                    sessions.remove(id)
+                    id = runBlocking {
+                        freshFileId(
+                            TDFileRef(target.id, target.mime, true, 0L, target.remote),
+                            target.channel,
+                            target.msgId,
+                            target.index,
+                        )
+                    }
+                    streamingIds.add(id)
+                    session = sessions.getOrPut(id) { TDStreamSession(TDFileRef(id, target.mime, true, 0L, target.remote), engine) }
+                    runBlocking { session.totalLength() }
+                }
                 val range = headers["range"]
                 var start = 0L
                 var end = total - 1
@@ -492,7 +630,7 @@ class TDLibBridge(
                 var offset = start
                 var remaining = length
                 while (remaining > 0) {
-                    val n = minOf(256 * 1024L, remaining).toInt()
+                    val n = minOf(1024 * 1024L, remaining).toInt()
                     val bytes = runBlocking { session.read(offset, n) }
                     if (bytes.isEmpty()) break
                     out.write(bytes)
@@ -504,6 +642,38 @@ class TDLibBridge(
                 runCatching { writeStatus(out, 500, t.message ?: "error") }
             }
         }
+    }
+
+    private fun serveLocal(out: OutputStream, file: java.io.File, range: String?) {
+        val total = file.length()
+        var start = 0L
+        var end = total - 1
+        if (range != null && range.startsWith("bytes=")) {
+            val spec = range.removePrefix("bytes=")
+            val parts = spec.split('-')
+            start = parts.getOrNull(0)?.toLongOrNull() ?: 0L
+            end = parts.getOrNull(1)?.toLongOrNull() ?: (total - 1)
+        }
+        start = start.coerceIn(0, (total - 1).coerceAtLeast(0))
+        end = end.coerceIn(start, (total - 1).coerceAtLeast(0))
+        val length = end - start + 1
+        val status = if (range != null) "206 Partial Content" else "200 OK"
+        val header = "HTTP/1.1 $status\r\nContent-Type: video/mp4\r\nAccept-Ranges: bytes\r\nContent-Length: $length\r\n" +
+            (if (range != null) "Content-Range: bytes $start-$end/$total\r\n" else "") +
+            "Connection: close\r\n\r\n"
+        out.write(header.toByteArray())
+        java.io.RandomAccessFile(file, "r").use { raf ->
+            raf.seek(start)
+            var remaining = length
+            val buf = ByteArray(1024 * 1024)
+            while (remaining > 0) {
+                val n = raf.read(buf, 0, minOf(buf.size.toLong(), remaining).toInt())
+                if (n <= 0) break
+                out.write(buf, 0, n)
+                remaining -= n
+            }
+        }
+        out.flush()
     }
 
     private fun writeStatus(out: OutputStream, code: Int, message: String) {

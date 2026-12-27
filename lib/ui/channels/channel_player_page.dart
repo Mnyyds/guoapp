@@ -44,9 +44,12 @@ class _ChannelPlayerPageState extends State<ChannelPlayerPage> {
 
   TgMedia get _media => widget.post.media[widget.index];
 
+  String? _streamRef;
+
   @override
   void initState() {
     super.initState();
+    ChannelImageBytes.instance.pause();
     unawaited(_open());
   }
 
@@ -54,7 +57,73 @@ class _ChannelPlayerPageState extends State<ChannelPlayerPage> {
   void dispose() {
     final handle = _handle;
     if (handle != null) ChannelPlayback.detach(handle.session);
+    final stream = _streamRef;
+    if (stream != null) unawaited(widget.store.tdlib.releasePlayback(stream));
+    ChannelImageBytes.instance.resume();
     super.dispose();
+  }
+
+  Future<PlaybackPlan> _preparePlan(
+    TgPost target,
+    int targetIndex,
+    String playable,
+  ) async {
+    var url = playable;
+    if (url.startsWith('tdfile://')) {
+      try {
+        url = await widget.store.tdlib.preparePlayback(
+          url,
+          channel: target.channel,
+          msgId: target.msgId,
+          index: targetIndex,
+        );
+      } catch (_) {
+        final resolved = await widget.store.tdlib.resolvePost(
+          target.channel,
+          target.msgId,
+          chatId: widget.chatId,
+        );
+        final fresh = resolved == null
+            ? null
+            : (targetIndex < resolved.media.length
+                  ? resolved.media[targetIndex].video
+                  : resolved.media
+                        .map((m) => m.video)
+                        .whereType<String>()
+                        .firstOrNull);
+        if (resolved != null) widget.store.replacePost(resolved);
+        if (fresh == null || fresh.isEmpty) {
+          final web = await widget.store.webPost(target.channel, target.msgId);
+          final webUrl = web == null
+              ? null
+              : (targetIndex < web.media.length
+                    ? web.media[targetIndex].video ??
+                          web.media[targetIndex].thumb
+                    : web.media
+                          .map((m) => m.video ?? m.thumb)
+                          .where((u) => u.startsWith('http'))
+                          .firstOrNull);
+          if (webUrl == null || !webUrl.startsWith('http')) rethrow;
+          url = webUrl;
+        } else {
+          url = fresh.startsWith('tdfile://')
+              ? await widget.store.tdlib.preparePlayback(
+                  fresh,
+                  channel: target.channel,
+                  msgId: target.msgId,
+                  index: targetIndex,
+                )
+              : fresh;
+        }
+      }
+      _streamRef = url.contains('/tdfile/') || url.startsWith('tdfile://')
+          ? url
+          : null;
+    }
+    final headers = url.startsWith('http') && !url.contains('127.0.0.1')
+        ? {'User-Agent': TgClient.ua}
+        : const <String, String>{};
+    return PlaybackPlan(url: url, headers: headers);
   }
 
   Future<void> _open() async {
@@ -62,6 +131,26 @@ class _ChannelPlayerPageState extends State<ChannelPlayerPage> {
       var playable = _media.video;
       var target = widget.post;
       var targetIndex = widget.index;
+      final staleFile =
+          _media.thumb.startsWith('tdfile://') ||
+          (playable?.startsWith('tdfile://') ?? false);
+      if (staleFile && widget.store.tdlib.status.ready) {
+        final resolved = await widget.store.tdlib.resolvePost(
+          widget.post.channel,
+          widget.post.msgId,
+          chatId: widget.chatId,
+        );
+        if (resolved != null) {
+          widget.store.replacePost(resolved);
+          target = resolved;
+          targetIndex =
+              resolved.media.length > widget.index &&
+                  resolved.media[widget.index].video != null
+              ? widget.index
+              : resolved.media.indexWhere((m) => m.video != null);
+          playable = targetIndex >= 0 ? resolved.media[targetIndex].video : null;
+        }
+      }
       if (playable == null || playable.isEmpty) {
         final ready =
             widget.store.tdlib.status.ready ||
@@ -114,10 +203,8 @@ class _ChannelPlayerPageState extends State<ChannelPlayerPage> {
         });
         return;
       }
-      var url = playable;
-      if (url.startsWith('tdfile://')) {
-        url = await widget.store.tdlib.preparePlayback(url);
-      }
+      final source = playable;
+      final plan = await _preparePlan(target, targetIndex, source);
       if (!mounted) return;
       final title = target.text.split('\n').first.trim().isEmpty
           ? (widget.titleHint ??
@@ -126,9 +213,6 @@ class _ChannelPlayerPageState extends State<ChannelPlayerPage> {
           : target.text.split('\n').first.trim();
       AppScope.of(context).backgroundPlayback?.session?.pause();
       pauseAsmrPlayback();
-      final headers = url.startsWith('http')
-          ? {'User-Agent': TgClient.ua}
-          : const <String, String>{};
       final drama = Drama(
         id: 'channel:${target.channel}:${target.msgId}',
         source: 'channel',
@@ -149,7 +233,8 @@ class _ChannelPlayerPageState extends State<ChannelPlayerPage> {
         detail: detail,
         index: 0,
         preopen: false,
-        direct: PlaybackPlan(url: url, headers: headers),
+        direct: plan,
+        refreshDirect: () => _preparePlan(target, targetIndex, source),
       );
       ChannelPlayback.attach(handle.session);
       setState(() {
@@ -161,7 +246,7 @@ class _ChannelPlayerPageState extends State<ChannelPlayerPage> {
       if (!mounted) return;
       setState(() {
         _loading = false;
-        _error = '$e';
+        _error = tr('加载失败，点击重试');
       });
     }
   }
@@ -189,6 +274,9 @@ class _ChannelPlayerPageState extends State<ChannelPlayerPage> {
               tdlib: widget.store.tdlib,
               fit: BoxFit.contain,
               decodeWidth: channelTileDecodeWidth(context),
+              channel: widget.post.channel,
+              msgId: widget.post.msgId,
+              index: widget.index,
             ),
           if (_loading) const Center(child: CircularProgressIndicator()),
           if (_error != null)
@@ -203,6 +291,19 @@ class _ChannelPlayerPageState extends State<ChannelPlayerPage> {
                       textAlign: TextAlign.center,
                       style: const TextStyle(color: Colors.white),
                     ),
+                    if (!_needsLogin) ...[
+                      const SizedBox(height: 16),
+                      FilledButton(
+                        onPressed: () {
+                          setState(() {
+                            _loading = true;
+                            _error = null;
+                          });
+                          unawaited(_open());
+                        },
+                        child: Text(tr('重试')),
+                      ),
+                    ],
                     if (_needsLogin) ...[
                       const SizedBox(height: 16),
                       FilledButton(

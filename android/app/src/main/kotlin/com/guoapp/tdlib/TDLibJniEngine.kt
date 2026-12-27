@@ -259,6 +259,11 @@ class TDLibJniEngine : TDEngine {
         throw IllegalStateException("TDLib 文件下载未完成")
     }
 
+    suspend fun remoteFileId(remote: String): Int {
+        val f = send(TdApi.GetRemoteFile(remote, null))
+        return f.id
+    }
+
     override suspend fun fileState(fileId: Int): TDFileState {
         val f = send(TdApi.GetFile(fileId))
         return TDFileState(
@@ -266,6 +271,7 @@ class TDLibJniEngine : TDEngine {
             expectedSize = f.expectedSize,
             completed = f.local?.isDownloadingCompleted == true,
             path = f.local?.path.orEmpty(),
+            remote = f.remote?.id.orEmpty(),
         )
     }
 
@@ -379,6 +385,7 @@ class TDLibJniEngine : TDEngine {
     }
 
     override suspend fun getPost(chatId: Long, channel: String, msgId: Int): TGPost? {
+        if (!channel.startsWith("td")) runCatching { resolve(channel) }
         val linkInfo = runCatching { send(TdApi.GetMessageLinkInfo("https://t.me/$channel/$msgId")) }.getOrNull()
         val seedMsg = linkInfo?.message ?: if (chatId != 0L) {
             runCatching { send(TdApi.GetMessage(chatId, TDMsgId.td(msgId))) }.getOrNull()
@@ -395,6 +402,12 @@ class TDLibJniEngine : TDEngine {
         return messagesToPosts(listOf(seedMsg), channel).firstOrNull()
     }
     companion object {
+        fun fileUri(file: TdApi.File): String {
+            val remote = file.remote?.id.orEmpty()
+            val extra = if (remote.isBlank()) "" else "?r=${java.net.URLEncoder.encode(remote, "UTF-8")}"
+            return "${TDFileRef.SCHEME}://${file.id}$extra"
+        }
+
         fun messagesToPosts(messages: List<TdApi.Message>, channel: String): List<TGPost> {
             val out = ArrayList<TGPost>()
             val albumIndex = HashMap<Long, Int>()
@@ -429,7 +442,7 @@ class TDLibJniEngine : TDEngine {
                             p.media = listOf(
                                 TGMedia(
                                     kind = TGMedia.Kind.photo,
-                                    thumb = "${TDFileRef.SCHEME}://${best.photo.id}",
+                                    thumb = fileUri(best.photo),
                                     link = link,
                                     spoiler = content.hasSpoiler,
                                 ),
@@ -440,13 +453,14 @@ class TDLibJniEngine : TDEngine {
                         caption = content.caption
                         val v = content.video
                         if (v?.video != null) {
-                            val thumb = v.thumbnail?.file?.id?.let { "${TDFileRef.SCHEME}://$it" }.orEmpty()
+                            val thumb = v.thumbnail?.file?.let { fileUri(it) }.orEmpty()
                             val size = if (v.video.size > 0L) v.video.size else v.video.expectedSize
                             val ref = TDFileRef(
                                 id = v.video.id,
                                 mime = v.mimeType.orEmpty().ifBlank { "video/mp4" },
                                 streaming = v.supportsStreaming,
                                 size = size,
+                                remote = v.video.remote?.id.orEmpty(),
                             )
                             p.media = listOf(
                                 TGMedia(
@@ -464,12 +478,13 @@ class TDLibJniEngine : TDEngine {
                         caption = content.caption
                         val a = content.animation
                         if (a?.animation != null) {
-                            val thumb = a.thumbnail?.file?.id?.let { "${TDFileRef.SCHEME}://$it" }.orEmpty()
+                            val thumb = a.thumbnail?.file?.let { fileUri(it) }.orEmpty()
                             val ref = TDFileRef(
                                 id = a.animation.id,
                                 mime = a.mimeType.orEmpty().ifBlank { "video/mp4" },
                                 streaming = true,
                                 size = if (a.animation.size > 0L) a.animation.size else a.animation.expectedSize,
+                                remote = a.animation.remote?.id.orEmpty(),
                             )
                             p.media = listOf(
                                 TGMedia(
@@ -494,16 +509,16 @@ class TDLibJniEngine : TDEngine {
                         val isVideo = lowerMime.startsWith("video/") || VIDEO_EXTS.any { lowerName.endsWith(it) }
                         val isImage = !isVideo && (lowerMime.startsWith("image/") || IMAGE_EXTS.any { lowerName.endsWith(it) })
                         if (file != null && isVideo) {
-                            val thumb = doc.thumbnail?.file?.id?.let { "${TDFileRef.SCHEME}://$it" }.orEmpty()
+                            val thumb = doc.thumbnail?.file?.let { fileUri(it) }.orEmpty()
                             val size = if (file.size > 0L) file.size else file.expectedSize
                             val mime = if (lowerMime.startsWith("video/")) rawMime else inferVideoMime(lowerName)
-                            val ref = TDFileRef(id = file.id, mime = mime, streaming = true, size = size)
+                            val ref = TDFileRef(id = file.id, mime = mime, streaming = true, size = size, remote = file.remote?.id.orEmpty())
                             p.media = listOf(
                                 TGMedia(kind = TGMedia.Kind.video, thumb = thumb, video = ref.toUriString(), link = link),
                             )
                         } else if (file != null && isImage) {
                             p.media = listOf(
-                                TGMedia(kind = TGMedia.Kind.photo, thumb = "${TDFileRef.SCHEME}://${file.id}", link = link),
+                                TGMedia(kind = TGMedia.Kind.photo, thumb = fileUri(file), link = link),
                             )
                         } else {
                             p.text = if (name.isNotEmpty()) "📎 $name" else "📎 文件"
@@ -538,6 +553,7 @@ class TDLibJniEngine : TDEngine {
                     val existingIdx = albumIndex[m.mediaAlbumId]
                     if (existingIdx != null) {
                         val target = out[existingIdx]
+                        if (serverId < target.msgId) target.msgId = serverId
                         target.media = p.media + target.media
                         if (target.text.isEmpty() && p.text.isNotEmpty()) {
                             target.text = p.text

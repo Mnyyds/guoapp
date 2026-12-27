@@ -109,6 +109,9 @@ Future<void> openChannelMedia(
           index: start,
           tdlib: store.tdlib,
           previewWidth: previewWidth,
+          store: store,
+          post: post,
+          chatId: chatId,
         ),
         transitionsBuilder: (_, animation, _, child) =>
             FadeTransition(opacity: animation, child: child),
@@ -131,7 +134,9 @@ Future<void> openChannelMedia(
   } catch (e, st) {
     debugPrint('channel video open: $e\n$st');
     if (context.mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('$e')));
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text(tr('加载失败，点击重试'))));
     }
   }
 }

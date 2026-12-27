@@ -47,6 +47,7 @@ const _backupFlagDefaults = {
   'followSystemColor': true,
   'televisionKeyboard': false,
   'historyTab': true,
+  'channelsTab': true,
   'exploreBanner': true,
   'pureBlack': false,
   'translateContent': false,
@@ -205,6 +206,7 @@ class LocalStore extends ChangeNotifier {
     incognitoBrowse,
     canBrowse,
     historyTab,
+    channelsTab,
     sideBarExpanded,
     desktopSidebar,
     pageAnimation,
@@ -790,6 +792,7 @@ class LocalStore extends ChangeNotifier {
 
   bool get televisionKeyboard => _backupFlag('televisionKeyboard');
   bool get historyTab => _backupFlag('historyTab');
+  bool get channelsTab => _backupFlag('channelsTab');
   bool get exploreBanner => _backupFlag('exploreBanner');
   bool get pureBlack => _backupFlag('pureBlack');
   bool get translateContent => _backupFlag('translateContent');
@@ -1168,6 +1171,7 @@ class LocalStore extends ChangeNotifier {
   Future<void> setTelevisionKeyboard(bool value) =>
       _setting('televisionKeyboard', value);
   Future<void> setHistoryTab(bool value) => _setting('historyTab', value);
+  Future<void> setChannelsTab(bool value) => _setting('channelsTab', value);
   Future<void> setExploreBanner(bool value) => _setting('exploreBanner', value);
   Future<void> setPureBlack(bool value) => _setting('pureBlack', value);
   Future<void> setTranslateContent(bool value) =>

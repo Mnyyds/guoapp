@@ -341,7 +341,7 @@ class AppShellState extends State<AppShell>
         AppTab.manga || AppTab.asmr => false,
         AppTab.history =>
           widget.store.historyTab && !AppScope.of(context).television,
-        AppTab.channels => true,
+        AppTab.channels => widget.store.channelsTab,
         AppTab.follow || AppTab.mine => true,
       })
         tab,

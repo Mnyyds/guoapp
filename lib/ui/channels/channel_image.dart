@@ -37,7 +37,14 @@ class ChannelImageBytes {
 
   Uint8List? memory(String url) => _memory[url];
 
-  Future<Uint8List> load(String url, {TdlibBridge? tdlib}) {
+  Future<Uint8List> load(
+    String url, {
+    TdlibBridge? tdlib,
+    String? channel,
+    int? msgId,
+    int index = 0,
+    String? fallback,
+  }) {
     final hit = _memory[url];
     if (hit != null) return Future.value(hit);
     return _inflight.putIfAbsent(url, () async {
@@ -48,7 +55,14 @@ class ChannelImageBytes {
           _remember(url, data);
           return data;
         }
-        final data = await _fetch(url, tdlib);
+        final data = await _fetch(
+          url,
+          tdlib,
+          channel: channel,
+          msgId: msgId,
+          index: index,
+          fallback: fallback,
+        );
         await file.writeAsBytes(data, flush: false);
         _remember(url, data);
         return data;
@@ -69,11 +83,34 @@ class ChannelImageBytes {
     }
   }
 
-  Future<Uint8List> _fetch(String url, TdlibBridge? tdlib) async {
+  Future<Uint8List> _fetch(
+    String url,
+    TdlibBridge? tdlib, {
+    String? channel,
+    int? msgId,
+    int index = 0,
+    String? fallback,
+  }) async {
     if (url.startsWith('tdfile://')) {
       if (tdlib == null) throw StateError('TDLib unavailable');
-      final local = await tdlib.localFile(url) ?? await tdlib.downloadFile(url);
-      return File(local).readAsBytes();
+      try {
+        final local =
+            await tdlib.localFile(url) ??
+            await tdlib.downloadFile(
+              url,
+              channel: channel,
+              msgId: msgId,
+              index: index,
+            );
+        return File(local).readAsBytes();
+      } catch (_) {
+        final web = fallback;
+        if (web != null &&
+            (web.startsWith('http://') || web.startsWith('https://'))) {
+          return await _fetch(web, tdlib);
+        }
+        rethrow;
+      }
     }
     final client = channelHttpClient();
     try {
@@ -119,12 +156,20 @@ class ChannelImage extends StatefulWidget {
     required this.tdlib,
     this.fit = BoxFit.cover,
     this.decodeWidth = CoverImage.defaultDecodeWidth,
+    this.channel,
+    this.msgId,
+    this.index = 0,
+    this.fallback,
   });
 
   final String url;
   final TdlibBridge tdlib;
   final BoxFit fit;
   final int? decodeWidth;
+  final String? channel;
+  final int? msgId;
+  final int index;
+  final String? fallback;
 
   @override
   State<ChannelImage> createState() => _ChannelImageState();
@@ -164,6 +209,10 @@ class _ChannelImageState extends State<ChannelImage> {
       final bytes = await ChannelImageBytes.instance.load(
         url,
         tdlib: widget.tdlib,
+        channel: widget.channel,
+        msgId: widget.msgId,
+        index: widget.index,
+        fallback: widget.fallback,
       );
       return CoverAsset.memory(bytes);
     });

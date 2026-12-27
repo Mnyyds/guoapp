@@ -87,6 +87,7 @@ class PlaybackSession extends ChangeNotifier {
     double position = 0,
     bool autoplay = true,
     this.direct,
+    this.refreshDirect,
   }) : _engaged = autoplay,
        _index = index,
        _epoch = store.profileEpoch {
@@ -99,7 +100,11 @@ class PlaybackSession extends ChangeNotifier {
     _skipRange = store.dramaSkip(detail.drama.id);
     _unmutedVolume = store.playerVolume.clamp(1.0, 100.0);
     unawaited(_player.setVolume(_unmutedVolume));
-    _loader = PlaybackLoader(repository, direct: direct);
+    _loader = PlaybackLoader(
+      repository,
+      direct: direct,
+      refreshDirect: refreshDirect,
+    );
     _preloader = PlaybackPreloader(repository, isIncognito: store.isIncognito)
       ..addListener(_prime);
     danmaku = DanmakuController(repository)
@@ -331,6 +336,7 @@ class PlaybackSession extends ChangeNotifier {
 
   final AppRepository repository;
   final PlaybackPlan? direct;
+  final Future<PlaybackPlan> Function()? refreshDirect;
   bool get _channel => direct != null;
   final LocalStore store;
   DramaDetail detail;

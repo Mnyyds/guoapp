@@ -42,7 +42,7 @@ class TermsPage extends StatefulWidget {
 class _TermsPageState extends State<TermsPage> {
   final _checked = List.filled(_clauses.length, false);
   late final Timer _timer;
-  var _remaining = 15;
+  var _remaining = 5;
   var _busy = false;
 
   @override
@@ -64,7 +64,20 @@ class _TermsPageState extends State<TermsPage> {
 
   bool get _allChecked => _checked.every((checked) => checked);
 
+  bool? get _selectAllValue {
+    if (_allChecked) return true;
+    if (_checked.any((checked) => checked)) return null;
+    return false;
+  }
+
   void _toggle(int index) => setState(() => _checked[index] = !_checked[index]);
+
+  void _toggleAll() => setState(() {
+    final next = !_allChecked;
+    for (var i = 0; i < _checked.length; i++) {
+      _checked[i] = next;
+    }
+  });
 
   Future<void> _accept() async {
     setState(() => _busy = true);
@@ -134,6 +147,43 @@ class _TermsPageState extends State<TermsPage> {
                     backgroundColor: theme.colorScheme.surfaceContainerHighest,
                   ),
                   const SizedBox(height: 4),
+                  MergeSemantics(
+                    child: FocusRing(
+                      radius: 18,
+                      scale: 1,
+                      child: Material(
+                        color: theme.colorScheme.surfaceContainer,
+                        borderRadius: BorderRadius.circular(18),
+                        clipBehavior: Clip.antiAlias,
+                        child: InkWell(
+                          focusColor: television ? Colors.transparent : null,
+                          onTap: _busy ? null : _toggleAll,
+                          child: Row(
+                            children: [
+                              ExcludeFocus(
+                                child: Checkbox(
+                                  tristate: true,
+                                  value: _selectAllValue,
+                                  onChanged: _busy ? null : (_) => _toggleAll(),
+                                ),
+                              ),
+                              Expanded(
+                                child: Padding(
+                                  padding: const EdgeInsets.fromLTRB(
+                                    0,
+                                    12,
+                                    16,
+                                    12,
+                                  ),
+                                  child: Text(tr('一键勾选'), style: body),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
                   for (final (index, clause) in _clauses.indexed)
                     MergeSemantics(
                       child: FocusRing(

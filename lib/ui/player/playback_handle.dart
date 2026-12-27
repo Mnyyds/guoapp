@@ -76,6 +76,7 @@ class PlaybackHandle {
     bool preopen = true,
     bool television = false,
     PlaybackPlan? direct,
+    Future<PlaybackPlan> Function()? refreshDirect,
   }) : direct = direct {
     final preferences = store.playbackPreferences;
     _bufferMode = preferences.bufferMode;
@@ -107,6 +108,7 @@ class PlaybackHandle {
       position: position,
       autoplay: autoplay,
       direct: direct,
+      refreshDirect: refreshDirect,
     );
   }
 

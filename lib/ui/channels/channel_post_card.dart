@@ -414,6 +414,10 @@ class _MediaGrid extends StatelessWidget {
                     url: m.thumb,
                     tdlib: store.tdlib,
                     decodeWidth: _tileDecodeWidth(context),
+                    channel: post.channel,
+                    msgId: post.msgId,
+                    index: index,
+                    fallback: m.link.startsWith('http') ? m.link : null,
                   ),
                 ),
                 if (video)

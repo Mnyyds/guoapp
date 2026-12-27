@@ -32,6 +32,7 @@ class TgStore extends ChangeNotifier {
   final tdRestricted = <String>{};
   final loading = <String>{};
   final fetchedAt = <String, int>{};
+  final _epoch = <String, int>{};
   final rules = <TgRule>[];
   TgFilterMode mode = TgFilterMode.fold;
   bool heuristics = true;
@@ -99,10 +100,12 @@ class TgStore extends ChangeNotifier {
         if (!cache.existsSync()) continue;
         final raw = jsonDecode(await cache.readAsString());
         if (raw is List) {
-          posts[c.id] = [
+          final loaded = collapseAlbumDuplicates([
             for (final row in raw)
               if (row is Map) TgPost.fromJson(Map<String, dynamic>.from(row)),
-          ];
+          ]);
+          posts[c.id] = loaded;
+          if (loaded.length != raw.length) unawaited(_savePosts(c.id));
         }
       }
     } catch (_) {}
@@ -207,14 +210,26 @@ class TgStore extends ChangeNotifier {
     notifyListeners();
   }
 
+  Future<TgPost?> webPost(String channel, int msgId) async {
+    try {
+      final page = await client.page(channel, before: msgId + 1);
+      for (final post in page.posts) {
+        if (post.msgId == msgId) return post;
+      }
+    } catch (_) {}
+    return null;
+  }
+
   void replacePost(TgPost p) {
     final id = p.channel.toLowerCase();
     final list = posts[id];
     if (list == null) return;
-    final idx = list.indexWhere((x) => x.msgId == p.msgId);
+    final idx = list.indexWhere((x) => x.msgId == p.msgId || sameAlbumPost(x, p));
     if (idx >= 0) {
-      list[idx] = p;
+      list[idx] = preferAlbumPost(list[idx], p);
+      posts[id] = collapseAlbumDuplicates(list);
       _invalidateVerdicts();
+      unawaited(_savePosts(id));
       notifyListeners();
     }
   }
@@ -270,14 +285,15 @@ class TgStore extends ChangeNotifier {
     final targets = [
       for (final c in visible())
         if ((only == null || c.id == only) &&
-            !loading.contains(c.id) &&
-            (!more || before[c.id] != null))
+            (more ? !loading.contains(c.id) && before[c.id] != null : true))
           c,
     ];
     await Future.wait([for (final c in targets) _loadChannel(c, more: more)]);
   }
 
   Future<void> _loadChannel(TgChannel c, {required bool more}) async {
+    final epoch = more ? (_epoch[c.id] ?? 0) : (_epoch[c.id] ?? 0) + 1;
+    if (!more) _epoch[c.id] = epoch;
     loading.add(c.id);
     notifyListeners();
     try {
@@ -289,25 +305,35 @@ class TgStore extends ChangeNotifier {
       }
       var loadedTd = false;
       if (tdReady) {
-        loadedTd = await _loadViaTdlib(c, cursor, more);
+        loadedTd = await _loadViaTdlib(c, cursor, more, epoch);
       }
+      if ((_epoch[c.id] ?? 0) != epoch) return;
       if (!loadedTd && webOk) {
-        await _loadViaWeb(c, cursor, more);
+        await _loadViaWeb(c, cursor, more, epoch);
       } else if (!loadedTd && !webOk) {
         needsTdLogin.add(c.id);
         errors[c.id] = c.previewUnavailable ?? '需要登录 TDLib';
       }
+      if (!more && (_epoch[c.id] ?? 0) == epoch) {
+        await _refreshCachedFiles(c, epoch);
+      }
     } finally {
-      loading.remove(c.id);
+      if ((_epoch[c.id] ?? 0) == epoch) loading.remove(c.id);
       notifyListeners();
     }
   }
 
-  Future<bool> _loadViaTdlib(TgChannel c, int? cursor, bool more) async {
+  Future<bool> _loadViaTdlib(
+    TgChannel c,
+    int? cursor,
+    bool more,
+    int epoch,
+  ) async {
     try {
       final page = await tdlib
           .channelPage(c.username, before: cursor)
           .timeout(const Duration(seconds: 8));
+      if ((_epoch[c.id] ?? 0) != epoch) return true;
       _merge(c, page, more: more);
       errors.remove(c.id);
       needsTdLogin.remove(c.id);
@@ -323,9 +349,15 @@ class TgStore extends ChangeNotifier {
     }
   }
 
-  Future<void> _loadViaWeb(TgChannel c, int? cursor, bool more) async {
+  Future<void> _loadViaWeb(
+    TgChannel c,
+    int? cursor,
+    bool more,
+    int epoch,
+  ) async {
     try {
       final page = await client.page(c.username, before: cursor);
+      if ((_epoch[c.id] ?? 0) != epoch) return;
       _merge(c, page, more: more);
       errors.remove(c.id);
       needsTdLogin.remove(c.id);
@@ -341,6 +373,35 @@ class TgStore extends ChangeNotifier {
     }
   }
 
+  Future<void> _refreshCachedFiles(TgChannel c, int epoch) async {
+    if (!tdlib.status.ready) return;
+    final list = posts[c.id];
+    if (list == null || list.isEmpty) return;
+    var changed = false;
+    for (final post in List<TgPost>.of(list)) {
+      final stale = post.media.any(
+        (m) =>
+            (m.thumb.startsWith('tdfile://') && !m.thumb.contains('r=')) ||
+            ((m.video?.startsWith('tdfile://') ?? false) &&
+                !(m.video?.contains('r=') ?? false)),
+      );
+      if (!stale) continue;
+      final fresh = await tdlib.resolvePost(c.username, post.msgId);
+      if ((_epoch[c.id] ?? 0) != epoch) return;
+      if (fresh == null) continue;
+      final idx = list.indexWhere(
+        (p) => p.msgId == post.msgId || sameAlbumPost(p, fresh),
+      );
+      if (idx < 0) continue;
+      list[idx] = fresh;
+      changed = true;
+    }
+    if (changed) {
+      _invalidateVerdicts();
+      await _savePosts(c.id);
+    }
+  }
+
   void _merge(TgChannel c, TgChannelPage page, {required bool more}) {
     if (page.info != null) upsertMeta(page.info!);
     final incoming = page.posts;
@@ -350,16 +411,13 @@ class TgStore extends ChangeNotifier {
       for (final p in incoming) {
         map[p.msgId] = p;
       }
-      final merged = map.values.toList()
-        ..sort((a, b) => b.msgId.compareTo(a.msgId));
-      posts[c.id] = merged;
+      posts[c.id] = collapseAlbumDuplicates(map.values.toList());
     } else {
       final map = {for (final p in posts[c.id] ?? const <TgPost>[]) p.msgId: p};
       for (final p in incoming) {
         map[p.msgId] = p;
       }
-      posts[c.id] = map.values.toList()
-        ..sort((a, b) => b.msgId.compareTo(a.msgId));
+      posts[c.id] = collapseAlbumDuplicates(map.values.toList());
     }
     _invalidateVerdicts();
     before[c.id] = page.before;

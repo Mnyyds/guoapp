@@ -9,10 +9,12 @@ class PlaybackLoader {
     this.repository, {
     this.retryDelay = const Duration(seconds: 1),
     this.direct,
+    this.refreshDirect,
   });
 
   final AppRepository repository;
   final PlaybackPlan? direct;
+  final Future<PlaybackPlan> Function()? refreshDirect;
 
   /// 解析失败自动重试的退避间隔（测试可注入零延迟）。
   final Duration retryDelay;
@@ -33,7 +35,11 @@ class PlaybackLoader {
   }) => _load(
     () async {
       final ready = direct;
-      if (ready != null) return ready;
+      if (ready != null) {
+        final refresh = refreshDirect;
+        if (refresh != null) return refresh();
+        return ready;
+      }
       if (online) {
         return repository.resolveOnline(drama, episode, quality: quality);
       }

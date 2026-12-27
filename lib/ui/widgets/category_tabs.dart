@@ -270,9 +270,11 @@ class _Tab extends StatelessWidget {
         offset: -3,
         child: InkWell(
           onTap: onTap,
+          splashFactory: NoSplash.splashFactory,
           focusColor: Colors.transparent,
-          splashColor: hideFocusRing ? Colors.transparent : null,
-          highlightColor: hideFocusRing ? Colors.transparent : null,
+          splashColor: Colors.transparent,
+          highlightColor: Colors.transparent,
+          hoverColor: Colors.transparent,
           borderRadius: BorderRadius.circular(hideFocusRing ? 99 : 8),
           child: Padding(
             padding: EdgeInsets.symmetric(horizontal: padding),

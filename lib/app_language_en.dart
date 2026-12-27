@@ -831,6 +831,8 @@ const englishTexts = <String, String>{
   '发现页横幅': 'Discover banner',
   '显示继续观看与今日推荐': 'Show Continue watching and Today\'s pick',
   '底栏显示历史': 'Show History in bottom bar',
+  '底栏显示频道': 'Show Channels in tab bar',
+  '加载失败，点击重试': 'Load failed, tap to retry',
   '关闭后仍可在「我的」查看': 'When off, still available in "Mine"',
   '封面模糊按钮': 'Cover blur button',
   '在发现页顶栏显示眼睛开关': 'Show an eye toggle in the Discover top bar',
@@ -1155,6 +1157,7 @@ const englishTexts = <String, String>{
   '{0} 使用条款': '{0} Terms of Use',
   '请逐条阅读并勾选，全部勾选后才能继续。':
       'Read and check each item; you can continue once all are checked.',
+  '一键勾选': 'Select all',
   '同意并继续（{0} 秒）': 'Agree and continue ({0}s)',
   '同意并继续': 'Agree and continue',
   '检查更新失败：{0}': 'Update check failed: {0}',

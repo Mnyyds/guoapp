@@ -40,7 +40,7 @@ data class TGTextLink(val offset: Int, val length: Int, val url: String)
 
 data class TGPost(
     val channel: String,
-    val msgId: Int,
+    var msgId: Int,
     var date: Long = 0,
     var author: String = "",
     var text: String = "",

@@ -247,6 +247,12 @@ class AppearanceSettings extends StatelessWidget {
             onChanged: (value) =>
                 saveSetting(context, () => store.setHistoryTab(value)),
           ),
+          SwitchTile(
+            title: tr('底栏显示频道'),
+            value: store.channelsTab,
+            onChanged: (value) =>
+                saveSetting(context, () => store.setChannelsTab(value)),
+          ),
         ] else
           SwitchTile(
             title: tr('搜索字母键盘'),

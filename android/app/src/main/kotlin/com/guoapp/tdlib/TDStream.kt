@@ -17,10 +17,12 @@ data class TDFileRef(
     val mime: String = "video/mp4",
     val streaming: Boolean = true,
     val size: Long = 0L,
+    val remote: String = "",
 ) {
     fun toUriString(): String {
         val m = URLEncoder.encode(mime.ifBlank { "video/mp4" }, "UTF-8")
-        return "$SCHEME://$id?mime=$m&s=${if (streaming) 1 else 0}&size=$size"
+        val r = if (remote.isBlank()) "" else "&r=${URLEncoder.encode(remote, "UTF-8")}"
+        return "$SCHEME://$id?mime=$m&s=${if (streaming) 1 else 0}&size=$size$r"
     }
 
     companion object {
@@ -34,6 +36,7 @@ data class TDFileRef(
             var mime = "video/mp4"
             var streaming = true
             var size = 0L
+            var remote = ""
             val q = body.substringAfter('?', "")
             if (q.isNotEmpty()) {
                 for (pair in q.split('&')) {
@@ -45,10 +48,11 @@ data class TDFileRef(
                         "mime" -> if (v.isNotBlank()) mime = v
                         "s" -> streaming = v != "0"
                         "size" -> size = v.toLongOrNull() ?: 0L
+                        "r" -> remote = v
                     }
                 }
             }
-            return TDFileRef(id = id, mime = mime, streaming = streaming, size = size)
+            return TDFileRef(id = id, mime = mime, streaming = streaming, size = size, remote = remote)
         }
     }
 }
@@ -58,6 +62,7 @@ data class TDFileState(
     val expectedSize: Long,
     val completed: Boolean,
     val path: String,
+    val remote: String = "",
 )
 
 /** TDLib primitives required for progressive byte-range streaming (matches iOS `TDFileStreamSource`). */
@@ -190,8 +195,8 @@ class TDStreamSession(
                 if (w.lo <= frontier + 2L * chunk) return
             }
         }
-        val span = minOf(maxOf(readAhead, w.n.toLong()), (total - w.lo).coerceAtLeast(1L))
-        request(w.lo, span)
+        if (active != null && w.lo >= active.offset) return
+        request(w.lo, 0L)
     }
 
     suspend fun seek(fraction: Double) {

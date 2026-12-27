@@ -41,6 +41,25 @@ void main() {
     expect(repository.resolveCalls, 0);
   });
 
+  test('direct retry refreshes the channel playback url', () async {
+    final repository = _FlakyRepository();
+    var calls = 0;
+    final loader = PlaybackLoader(
+      repository,
+      retryDelay: Duration.zero,
+      direct: const PlaybackPlan(url: 'http://127.0.0.1:9/tdfile/1'),
+      refreshDirect: () async {
+        calls++;
+        return PlaybackPlan(url: 'http://127.0.0.1:9/tdfile/${calls + 1}');
+      },
+    );
+    final first = await loader.load(drama('channel'), episode);
+    final second = await loader.load(drama('channel'), episode);
+    expect(first?.url, 'http://127.0.0.1:9/tdfile/2');
+    expect(second?.url, 'http://127.0.0.1:9/tdfile/3');
+    expect(repository.resolveCalls, 0);
+  });
+
   test('resolve failure retries once then succeeds', () async {
     final repository = _FlakyRepository()..failuresLeft = 1;
     final loader = PlaybackLoader(repository, retryDelay: Duration.zero);

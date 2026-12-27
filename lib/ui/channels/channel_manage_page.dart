@@ -387,22 +387,16 @@ class _FoldHeader extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final colors = Theme.of(context).colorScheme;
-    return Material(
-      color: colors.surfaceContainer,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(18),
-        side: BorderSide(color: colors.outlineVariant.withValues(alpha: .35)),
-      ),
-      clipBehavior: Clip.antiAlias,
-      child: ListTile(
-        contentPadding: const EdgeInsets.symmetric(horizontal: 16),
-        title: Text(title),
-        trailing: Icon(
-          expanded ? Icons.expand_less_rounded : Icons.expand_more_rounded,
+    return GroupCard(
+      children: [
+        ListTile(
+          title: Text(title),
+          trailing: Icon(
+            expanded ? Icons.expand_less_rounded : Icons.expand_more_rounded,
+          ),
+          onTap: onTap,
         ),
-        onTap: onTap,
-      ),
+      ],
     );
   }
 }

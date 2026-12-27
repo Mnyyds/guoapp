@@ -33,7 +33,7 @@ class ChannelsPage extends StatefulWidget {
 }
 
 class ChannelsPageState extends State<ChannelsPage>
-    with WidgetsBindingObserver {
+    with WidgetsBindingObserver, SingleTickerProviderStateMixin {
   String? _only;
   final _expanded = <String>{};
   final _add = TextEditingController();
@@ -41,6 +41,11 @@ class ChannelsPageState extends State<ChannelsPage>
   final _offsets = <String, double>{};
   final _postKeys = <String, GlobalKey>{};
   final _listKey = GlobalKey();
+  late final _spin = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 800),
+  );
+  var _refreshing = false;
   var _bad = false;
   var _restored = false;
   var _tickerOn = true;
@@ -110,6 +115,7 @@ class ChannelsPageState extends State<ChannelsPage>
     unawaited(_saveProgress());
     _add.dispose();
     _scroll.dispose();
+    _spin.dispose();
     super.dispose();
   }
 
@@ -205,6 +211,67 @@ class ChannelsPageState extends State<ChannelsPage>
     });
   }
 
+  ({String id, double intra, double offset})? _visibleAnchor() {
+    if (!_scroll.hasClients) return null;
+    final entries = store.feed(_only);
+    final listBox = _listKey.currentContext?.findRenderObject();
+    final viewportTop = listBox is RenderBox
+        ? listBox.localToGlobal(Offset.zero).dy
+        : 0.0;
+    for (final post in entries) {
+      final box = _postKeys[post.id]?.currentContext?.findRenderObject();
+      if (box is! RenderBox || !box.hasSize) continue;
+      final top = box.localToGlobal(Offset.zero).dy;
+      final bottom = top + box.size.height;
+      if (bottom > viewportTop + 1) {
+        return (
+          id: post.id,
+          intra: (viewportTop - top).clamp(0.0, box.size.height),
+          offset: _scroll.offset,
+        );
+      }
+    }
+    return null;
+  }
+
+  void _keepAnchor(({String id, double intra, double offset})? anchor) {
+    if (anchor == null) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!_scroll.hasClients) return;
+      final ctx = _postKeys[anchor.id]?.currentContext;
+      if (ctx == null) {
+        _scroll.jumpTo(
+          anchor.offset.clamp(0.0, _scroll.position.maxScrollExtent),
+        );
+        return;
+      }
+      Scrollable.ensureVisible(ctx, alignment: 0);
+      if (anchor.intra > 0 && _scroll.hasClients) {
+        _scroll.jumpTo(
+          (_scroll.offset + anchor.intra).clamp(
+            0.0,
+            _scroll.position.maxScrollExtent,
+          ),
+        );
+      }
+    });
+  }
+
+  Future<void> _refreshFeed() async {
+    if (_refreshing) return;
+    final anchor = _visibleAnchor();
+    setState(() => _refreshing = true);
+    _spin.repeat();
+    try {
+      await store.refresh(_only);
+    } finally {
+      _spin.stop();
+      _spin.value = 0;
+      if (mounted) setState(() => _refreshing = false);
+      _keepAnchor(anchor);
+    }
+  }
+
   void reselect() {
     if (_scroll.hasClients && _scroll.offset > 0) {
       _scroll.animateTo(
@@ -244,16 +311,28 @@ class ChannelsPageState extends State<ChannelsPage>
                       actions: [
                         BarButton(
                           icon: Icons.tune_rounded,
+                          appearance: BarAppearance.plain,
                           tooltip: tr('频道与屏蔽规则'),
                           onPressed: () => openPage<void>(
                             context,
                             (_) => ChannelManagePage(store: store),
                           ),
                         ),
-                        BarButton(
-                          icon: Icons.refresh_rounded,
+                        const SizedBox(width: 8),
+                        IconButton(
                           tooltip: tr('刷新'),
-                          onPressed: () => store.refresh(_only),
+                          onPressed: _refreshing ? null : _refreshFeed,
+                          style: IconButton.styleFrom(
+                            backgroundColor: Colors.transparent,
+                            foregroundColor: Theme.of(
+                              context,
+                            ).colorScheme.onSurface,
+                            shape: const CircleBorder(),
+                          ),
+                          icon: RotationTransition(
+                            turns: _spin,
+                            child: const Icon(Icons.refresh_rounded, size: 23),
+                          ),
                         ),
                       ],
                     ),

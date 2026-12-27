@@ -123,15 +123,9 @@ class _PosterButtonState extends State<_PosterButton> {
               onHover: (hovered) {
                 if (_hovered != hovered) setState(() => _hovered = hovered);
               },
-              splashFactory: television
-                  ? NoSplash.splashFactory
-                  : InkRipple.splashFactory,
-              splashColor: Theme.of(
-                context,
-              ).colorScheme.primary.withValues(alpha: 0.22),
-              highlightColor: Theme.of(
-                context,
-              ).colorScheme.primary.withValues(alpha: 0.08),
+              splashFactory: NoSplash.splashFactory,
+              splashColor: Colors.transparent,
+              highlightColor: Colors.transparent,
               child: const SizedBox.expand(),
             ),
           ),

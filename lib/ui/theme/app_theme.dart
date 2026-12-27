@@ -180,11 +180,11 @@ abstract final class AppTheme {
 
   static WidgetStateProperty<Color?> overlay(Color base) =>
       WidgetStateProperty.resolveWith((states) {
-        if (states.contains(WidgetState.pressed)) {
-          return base.withValues(alpha: 0.12);
-        }
         if (states.contains(WidgetState.focused)) {
           return base.withValues(alpha: 0.12);
+        }
+        if (states.contains(WidgetState.pressed)) {
+          return Colors.transparent;
         }
         if (states.contains(WidgetState.hovered)) {
           return base.withValues(alpha: 0.06);
@@ -290,11 +290,10 @@ abstract final class AppTheme {
       dividerColor: border,
       hoverColor: dark ? const Color(0xFF2E2F32) : const Color(0xFFF5F7FA),
       focusColor: scheme.primary.withValues(alpha: 0.12),
-      // 全 APP 点击水波纹触感：InkWell/按钮/列表统一经典水波纹扩散，
-      // 主题色半透明，只动 Ink 绘制层不占布局、不卡滚动（120 帧）。
-      splashFactory: InkRipple.splashFactory,
-      splashColor: scheme.primary.withValues(alpha: 0.20),
-      highlightColor: scheme.primary.withValues(alpha: 0.08),
+      // 手机/平板触摸不显示水波纹和按下高亮；电视焦点与键盘焦点环仍保留。
+      splashFactory: NoSplash.splashFactory,
+      splashColor: Colors.transparent,
+      highlightColor: Colors.transparent,
       pageTransitionsTheme: pageTransitions(television: television),
       searchBarTheme: SearchBarThemeData(
         backgroundColor: WidgetStatePropertyAll(

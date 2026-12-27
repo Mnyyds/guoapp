@@ -291,3 +291,64 @@ class TgChannelPage {
   final List<TgPost> posts;
   final int? before;
 }
+
+Set<int> albumMemberIds(TgPost post) {
+  final ids = <int>{post.msgId};
+  for (final media in post.media) {
+    final match = RegExp(r'/(\d+)(?:\?.*)?$').firstMatch(media.link);
+    final id = int.tryParse(match?.group(1) ?? '');
+    if (id != null && id > 0) ids.add(id);
+  }
+  return ids;
+}
+
+bool sameAlbumPost(TgPost a, TgPost b) {
+  if (a.channel.toLowerCase() != b.channel.toLowerCase()) return false;
+  if (a.msgId == b.msgId) return true;
+  if (a.media.length < 2 || b.media.length < 2) return false;
+  if (albumMemberIds(a).intersection(albumMemberIds(b)).isNotEmpty) return true;
+  return a.date != 0 &&
+      a.date == b.date &&
+      a.media.length == b.media.length &&
+      a.text == b.text;
+}
+
+TgPost preferAlbumPost(TgPost a, TgPost b) {
+  bool td(TgPost post) => post.media.any(
+    (m) =>
+        m.thumb.startsWith('tdfile://') ||
+        (m.video?.startsWith('tdfile://') ?? false),
+  );
+  final keep = td(a) == td(b) ? (a.msgId <= b.msgId ? a : b) : (td(a) ? a : b);
+  final id = a.msgId <= b.msgId ? a.msgId : b.msgId;
+  if (keep.msgId == id) return keep;
+  return TgPost(
+    channel: keep.channel,
+    msgId: id,
+    date: keep.date,
+    author: keep.author,
+    text: keep.text,
+    media: keep.media,
+    links: keep.links,
+    textLinks: keep.textLinks,
+    buttons: keep.buttons,
+    preview: keep.preview,
+    views: keep.views,
+    forwardedFrom: keep.forwardedFrom,
+    isService: keep.isService,
+  );
+}
+
+List<TgPost> collapseAlbumDuplicates(List<TgPost> input) {
+  final out = <TgPost>[];
+  for (final post in input) {
+    final idx = out.indexWhere((other) => sameAlbumPost(other, post));
+    if (idx < 0) {
+      out.add(post);
+    } else {
+      out[idx] = preferAlbumPost(out[idx], post);
+    }
+  }
+  out.sort((a, b) => b.msgId.compareTo(a.msgId));
+  return out;
+}
