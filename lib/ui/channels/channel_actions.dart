@@ -18,18 +18,32 @@ import '../player/playback_page.dart';
 import '../sections/asmr_page.dart';
 import '../shell/app_shell.dart';
 import 'channel_image_viewer.dart';
+import 'channel_player_page.dart';
 import 'channel_preview_page.dart';
 import 'tdlib_chat_page.dart';
 import 'tdlib_login_page.dart';
 
 Future<void> openExternalTelegram(String url, {bool preferApp = false}) async {
-  final deep = TgDeepLink.parse(url);
-  if (preferApp && deep?.tgNativeUrl != null) {
-    final tg = Uri.parse(deep!.tgNativeUrl!);
-    if (await canLaunchUrl(tg)) {
-      await launchUrl(tg, mode: LaunchMode.externalApplication);
-      return;
+  final launch = telegramLaunchFor(url);
+  if (launch != null) {
+    final app = launch.appUrl;
+    if (app != null && await canLaunchUrl(Uri.parse(app))) {
+      final opened = await launchUrl(
+        Uri.parse(app),
+        mode: LaunchMode.externalNonBrowserApplication,
+      );
+      if (opened) return;
     }
+    final web = Uri.parse(launch.webUrl);
+    if (await canLaunchUrl(web)) {
+      final opened = await launchUrl(
+        web,
+        mode: LaunchMode.externalNonBrowserApplication,
+      );
+      if (opened) return;
+    }
+    await launchUrl(web, mode: LaunchMode.externalApplication);
+    return;
   }
   final normalized = url.startsWith('http') || url.startsWith('tg:')
       ? url
@@ -46,43 +60,11 @@ Future<void> routeChannelUrl(
 ) async {
   final deep = TgDeepLink.parse(raw);
   switch (deep) {
-    case TgBotDeepLink(:final link):
-      await showModalBottomSheet<void>(
-        context: context,
-        isScrollControlled: true,
-        builder: (_) => _BotSheet(store: store, link: link),
-      );
-    case TgChannelLink(:final username, :final msgId):
-      await openPage<void>(
-        context,
-        (_) => ChannelPreviewPage(
-          store: store,
-          username: username,
-          focusMsgId: msgId,
-        ),
-      );
-    case TgPrivateLink(:final chatId):
-      if (!store.tdlib.status.ready) {
-        if (store.tdlib.status.starting) await store.tdlib.waitUntilSettled();
-      }
-      if (!context.mounted) return;
-      if (!store.tdlib.status.ready) {
-        ScaffoldMessenger.of(
-          context,
-        ).showSnackBar(SnackBar(content: Text(tr('私有频道链接需先登录 TDLib'))));
-        await openPage<void>(context, (_) => TdlibLoginPage(store: store));
-        return;
-      }
-      await openPage<void>(
-        context,
-        (_) => TdlibChatPage(store: store, chatId: chatId, title: tr('频道')),
-      );
-    case TgInviteLink(:final link):
-      await showModalBottomSheet<void>(
-        context: context,
-        isScrollControlled: true,
-        builder: (_) => _InviteSheet(store: store, link: link),
-      );
+    case TgBotDeepLink() ||
+        TgChannelLink() ||
+        TgInviteLink() ||
+        TgPrivateLink():
+      await openExternalTelegram(raw);
     case null:
       await openExternalTelegram(raw);
   }
@@ -134,87 +116,23 @@ Future<void> openChannelMedia(
     );
     return;
   }
-  var playable = media.video;
-  var target = post;
-  var targetIndex = index;
-  if (playable == null) {
-    final ready =
-        store.tdlib.status.ready ||
-        (store.tdlib.status.starting && await store.tdlib.waitUntilSettled());
-    if (ready && !post.channel.startsWith('td')) {
-      if (context.mounted) {
-        ScaffoldMessenger.of(
-          context,
-        ).showSnackBar(SnackBar(content: Text(tr('正在通过 TDLib 获取视频…'))));
-      }
-      final resolved = await store.tdlib.resolvePost(post.channel, post.msgId);
-      if (resolved != null) {
-        store.replacePost(resolved);
-        target = resolved;
-        targetIndex =
-            resolved.media.length > index && resolved.media[index].video != null
-            ? index
-            : resolved.media.indexWhere((m) => m.video != null);
-        playable = targetIndex >= 0 ? resolved.media[targetIndex].video : null;
-      }
-    }
-  }
-  if (playable == null) {
-    if (context.mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(tr('视频过大，网页预览不提供直链，请登录 TDLib 或在 Telegram 中打开'))),
-      );
-    }
-    await openExternalTelegram(
-      media.link.isEmpty ? post.permalink : media.link,
-      preferApp: true,
-    );
-    return;
-  }
   if (!context.mounted) return;
-  final title = target.text.split('\n').first.trim().isEmpty
-      ? (titleHint ??
-            store.channel(target.channel)?.displayName ??
-            '@${target.channel}')
-      : target.text.split('\n').first.trim();
-  AppScope.of(context).backgroundPlayback?.session?.pause();
-  pauseAsmrPlayback();
-  final playback = ChannelPlaybackHost.store;
-  if (playback == null) return;
-  var url = playable;
-  if (url.startsWith('tdfile://')) {
-    url = await store.tdlib.preparePlayback(url);
-  }
-  if (!context.mounted) return;
-  final headers = url.startsWith('http')
-      ? {'User-Agent': TgClient.ua}
-      : const <String, String>{};
-  final drama = Drama(
-    id: 'channel:${target.channel}:${target.msgId}',
-    source: 'channel',
-    title: title,
-    cover: media.thumb,
-    episodes: 1,
-  );
-  final detail = DramaDetail(drama, [
-    Episode({'id': '${target.msgId}', 'title': title, 'currentEpisode': 1}, 1),
-  ]);
-  final handle = PlaybackHandle(
-    repository: AppScope.of(context).repository,
-    store: playback,
-    detail: detail,
-    index: 0,
-    preopen: false,
-    direct: PlaybackPlan(url: url, headers: headers),
-  );
-  ChannelPlayback.attach(handle.session);
   try {
     await openPage<void>(
       context,
-      (_) => PlaybackPage(store: playback, handle: handle),
+      (_) => ChannelPlayerPage(
+        store: store,
+        post: post,
+        index: index,
+        chatId: chatId,
+        titleHint: titleHint,
+      ),
     );
-  } finally {
-    ChannelPlayback.detach(handle.session);
+  } catch (e, st) {
+    debugPrint('channel video open: $e\n$st');
+    if (context.mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('$e')));
+    }
   }
 }
 

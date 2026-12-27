@@ -23,6 +23,9 @@ import kotlin.coroutines.resumeWithException
  */
 class TDLibJniEngine : TDEngine {
     override var onState: ((TDAuthState) -> Unit)? = null
+    override var onConnection: ((String) -> Unit)? = null
+    @Volatile private var proxyPort = 0
+    @Volatile private var proxyFallback = false
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     @Volatile private var client: Client? = null
@@ -46,7 +49,11 @@ class TDLibJniEngine : TDEngine {
 
     private fun handleUpdate(obj: TdApi.Object) {
         when (obj) {
-            is TdApi.UpdateAuthorizationState -> handleAuth(obj.authorizationState)
+            is TdApi.UpdateAuthorizationState -> {
+                android.util.Log.i("GuoTD", "authorization ${obj.authorizationState?.javaClass?.simpleName}")
+                handleAuth(obj.authorizationState)
+            }
+            is TdApi.UpdateConnectionState -> handleConnection(obj.state)
             is TdApi.UpdateNewMessage -> {
                 val msg = obj.message ?: return
                 if (!msg.isOutgoing) {
@@ -287,20 +294,54 @@ class TDLibJniEngine : TDEngine {
     }
 
     override suspend fun setHttpProxy(port: Int) {
-        if (port > 0) {
+        proxyPort = port
+        proxyFallback = false
+        applyProxy()
+    }
+
+    private suspend fun applyProxy() {
+        if (client == null) return
+        val port = proxyPort
+        if (!proxyFallback && port > 0 && portOpen(port)) {
             send(
                 TdApi.AddProxy(
-                    TdApi.Proxy(
-                        "127.0.0.1",
-                        port,
-                        TdApi.ProxyTypeHttp("", "", false),
-                    ),
+                    TdApi.Proxy("127.0.0.1", port, TdApi.ProxyTypeSocks5("", "")),
                     true,
                     "guoapp",
                 ),
             )
+            onConnection?.invoke("正在连接代理…")
         } else {
             send(TdApi.DisableProxy())
+        }
+    }
+
+    private fun portOpen(port: Int): Boolean = runCatching {
+        java.net.Socket().use { socket ->
+            socket.connect(java.net.InetSocketAddress("127.0.0.1", port), 400)
+        }
+        true
+    }.getOrDefault(false)
+
+    private fun handleConnection(state: TdApi.ConnectionState?) {
+        val label = when (state) {
+            is TdApi.ConnectionStateConnectingToProxy -> "正在连接代理…"
+            is TdApi.ConnectionStateConnecting -> "正在连接 Telegram 服务器…"
+            is TdApi.ConnectionStateWaitingForNetwork -> "正在等待网络…"
+            is TdApi.ConnectionStateUpdating -> "正在同步 Telegram…"
+            is TdApi.ConnectionStateReady -> "已连接 Telegram"
+            else -> ""
+        }
+        if (label.isNotEmpty()) onConnection?.invoke(label)
+        if (state is TdApi.ConnectionStateConnectingToProxy && !proxyFallback) {
+            scope.launch {
+                delay(8000)
+                if (!proxyFallback && proxyPort > 0) {
+                    proxyFallback = true
+                    runCatching { applyProxy() }
+                    onConnection?.invoke("代理不可用，已改为直连")
+                }
+            }
         }
     }
 

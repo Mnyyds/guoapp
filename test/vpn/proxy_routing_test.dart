@@ -67,6 +67,8 @@ void main() {
       final entries = proxyModuleEntries();
       expect(entries.first.$1, 'anime');
       expect(entries[1].$1, 'manga');
+      expect(entries.map((e) => e.$1), contains('channels'));
+      expect(entries.map((e) => e.$2), contains('频道'));
       expect(entries.map((e) => e.$1), containsAll(['site-a', 'site-b']));
       expect(checkedGroupsOf({'anime', 'site-a'}), {'anime', 'group-x'});
       expect(

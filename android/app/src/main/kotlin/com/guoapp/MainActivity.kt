@@ -493,17 +493,7 @@ class MainActivity : FlutterActivity() {
         localProxyChannel?.dispose()
         localProxyChannel = com.guoapp.vpn.LocalProxyChannel(this, flutterEngine)
         tdlibBridge?.dispose()
-        tdlibBridge = null
-        io.flutter.plugin.common.MethodChannel(
-            flutterEngine.dartExecutor.binaryMessenger,
-            "guoapp/tdlib",
-        ).setMethodCallHandler { call, result ->
-            val bridge = tdlibBridge ?: com.guoapp.tdlib.TDLibBridge(
-                this,
-                flutterEngine.dartExecutor.binaryMessenger,
-            ).also { tdlibBridge = it }
-            bridge.onMethodCall(call, result)
-        }
+        tdlibBridge = com.guoapp.tdlib.TDLibBridge(this, flutterEngine.dartExecutor.binaryMessenger)
         flutterEngine.platformViewsController.registry.registerViewFactory(
             ExoSurfaceViewFactory.VIEW_TYPE,
             ExoSurfaceViewFactory { exoPlayer },

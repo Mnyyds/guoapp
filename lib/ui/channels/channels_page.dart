@@ -8,6 +8,7 @@ import '../../channels/tg_filter.dart';
 import '../../channels/tg_models.dart';
 import '../../channels/tg_store.dart';
 import 'channel_image.dart';
+import '../../channels/channel_http.dart';
 import '../../vpn/subscription_manager.dart';
 import '../../restricted_mode.dart';
 import '../shell/app_shell.dart';
@@ -31,13 +32,18 @@ class ChannelsPage extends StatefulWidget {
   State<ChannelsPage> createState() => ChannelsPageState();
 }
 
-class ChannelsPageState extends State<ChannelsPage> {
+class ChannelsPageState extends State<ChannelsPage>
+    with WidgetsBindingObserver {
   String? _only;
   final _expanded = <String>{};
   final _add = TextEditingController();
   final _scroll = ScrollController();
   final _offsets = <String, double>{};
+  final _postKeys = <String, GlobalKey>{};
+  final _listKey = GlobalKey();
   var _bad = false;
+  var _restored = false;
+  var _tickerOn = true;
 
   TgStore get store => widget.store;
 
@@ -48,11 +54,30 @@ class ChannelsPageState extends State<ChannelsPage> {
     store.addListener(_changed);
     store.tdlib.addListener(_changed);
     VpnController.instance.addListener(_proxyChanged);
+    WidgetsBinding.instance.addObserver(this);
     unawaited(_boot());
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final on = TickerMode.of(context);
+    if (_tickerOn && !on) unawaited(_saveProgress());
+    _tickerOn = on;
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state != AppLifecycleState.resumed) unawaited(_saveProgress());
   }
 
   Future<void> _boot() async {
     await store.ensureLoaded();
+    final saved = store.selectedFeed;
+    if (saved.isNotEmpty) {
+      _only = saved;
+      if (mounted) setState(() {});
+    }
     if (store.tdlib.status.hasLocalSession && !store.tdlib.status.ready) {
       await store.tdlib.start();
     }
@@ -62,6 +87,7 @@ class ChannelsPageState extends State<ChannelsPage> {
     } else {
       unawaited(store.refreshIfStale(null));
     }
+    _restoreProgress();
   }
 
   void _changed() {
@@ -70,11 +96,8 @@ class ChannelsPageState extends State<ChannelsPage> {
   }
 
   void _proxyChanged() {
-    if (!TickerMode.of(context)) return;
     ChannelImageBytes.instance.syncProxy();
-    final vpn = VpnController.instance;
-    final port = vpn.mode != 'direct' && vpn.running ? vpn.port : 0;
-    unawaited(store.tdlib.setProxy(port));
+    unawaited(store.tdlib.setProxy(channelTdlibProxyPort()));
   }
 
   @override
@@ -83,6 +106,8 @@ class ChannelsPageState extends State<ChannelsPage> {
     store.removeListener(_changed);
     store.tdlib.removeListener(_changed);
     VpnController.instance.removeListener(_proxyChanged);
+    WidgetsBinding.instance.removeObserver(this);
+    unawaited(_saveProgress());
     _add.dispose();
     _scroll.dispose();
     super.dispose();
@@ -90,6 +115,87 @@ class ChannelsPageState extends State<ChannelsPage> {
 
   void _rememberScroll() {
     if (_scroll.hasClients) _offsets[_only ?? ''] = _scroll.offset;
+    unawaited(_saveProgress());
+  }
+
+  GlobalKey _keyFor(String id) => _postKeys.putIfAbsent(id, GlobalKey.new);
+
+  Future<void> _saveProgress() async {
+    if (!_scroll.hasClients) return;
+    final entries = store.feed(_only);
+    final listBox = _listKey.currentContext?.findRenderObject();
+    final viewportTop = listBox is RenderBox
+        ? listBox.localToGlobal(Offset.zero).dy
+        : 0.0;
+    TgPost? anchor;
+    var intra = 0.0;
+    for (final post in entries) {
+      final box = _postKeys[post.id]?.currentContext?.findRenderObject();
+      if (box is! RenderBox || !box.hasSize) continue;
+      final top = box.localToGlobal(Offset.zero).dy;
+      final bottom = top + box.size.height;
+      if (bottom > viewportTop + 1) {
+        anchor = post;
+        intra = (viewportTop - top).clamp(0.0, box.size.height);
+        break;
+      }
+    }
+    anchor ??= entries.isEmpty ? null : entries.first;
+    if (anchor == null) return;
+    await store.saveFeedProgress(
+      feed: _only ?? '',
+      channel: anchor.channel,
+      msgId: anchor.msgId,
+      intra: intra,
+      offset: _scroll.offset,
+    );
+  }
+
+  void _restoreProgress() {
+    if (_restored) return;
+    final saved = store.feedProgress[_only ?? ''];
+    if (saved == null) return;
+    _restored = true;
+    final channel = saved['channel'] as String? ?? '';
+    final msgId = (saved['msgId'] as num?)?.toInt() ?? 0;
+    final intra = (saved['intra'] as num?)?.toDouble() ?? 0;
+    final offset = (saved['offset'] as num?)?.toDouble() ?? 0;
+    final id = '${channel.toLowerCase()}/$msgId';
+    final inCache = store.feed(_only).any((p) => p.id == id);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!_scroll.hasClients) return;
+      if (!inCache) {
+        _scroll.jumpTo(offset.clamp(0.0, _scroll.position.maxScrollExtent));
+        return;
+      }
+      final ctx = _postKeys[id]?.currentContext;
+      if (ctx != null) {
+        Scrollable.ensureVisible(ctx, alignment: 0);
+        if (_scroll.hasClients && intra > 0) {
+          _scroll.jumpTo(
+            (_scroll.offset + intra).clamp(
+              0.0,
+              _scroll.position.maxScrollExtent,
+            ),
+          );
+        }
+        return;
+      }
+      _scroll.jumpTo(offset.clamp(0.0, _scroll.position.maxScrollExtent));
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        final again = _postKeys[id]?.currentContext;
+        if (again == null || !_scroll.hasClients) return;
+        Scrollable.ensureVisible(again, alignment: 0);
+        if (intra > 0 && _scroll.hasClients) {
+          _scroll.jumpTo(
+            (_scroll.offset + intra).clamp(
+              0.0,
+              _scroll.position.maxScrollExtent,
+            ),
+          );
+        }
+      });
+    });
   }
 
   void _restoreScroll() {
@@ -162,8 +268,12 @@ class ChannelsPageState extends State<ChannelsPage> {
                         onSelected: (id) {
                           _rememberScroll();
                           final next = id.isEmpty ? null : id;
-                          setState(() => _only = next);
+                          setState(() {
+                            _only = next;
+                            _restored = false;
+                          });
                           _restoreScroll();
+                          _restoreProgress();
                           final missing = next == null
                               ? store.visible().any(
                                   (c) =>
@@ -182,6 +292,7 @@ class ChannelsPageState extends State<ChannelsPage> {
                 onRefresh: () => store.refresh(_only),
                 child: NotificationListener<ScrollNotification>(
                   onNotification: (n) {
+                    if (n is ScrollEndNotification) unawaited(_saveProgress());
                     if (n.metrics.pixels >= n.metrics.maxScrollExtent - 1400 &&
                         store.hasMore(_only)) {
                       store.loadMore(_only);
@@ -206,73 +317,100 @@ class ChannelsPageState extends State<ChannelsPage> {
                           headerCount +
                           (empty || blank ? 1 : entries.length) +
                           footer;
-                      return ListView.builder(
-                        controller: _scroll,
-                        key: PageStorageKey<String>('channels-${_only ?? ''}'),
-                        padding: const EdgeInsets.only(bottom: 120),
-                        scrollCacheExtent: const ScrollCacheExtent.pixels(480),
-                        itemCount: count,
-                        itemBuilder: (context, index) {
-                          if (index == 0) {
-                            return Padding(
-                              padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
-                              child: Text(
-                                store.loading.isEmpty || entries.isNotEmpty
-                                    ? tr('{0} 条 · 已屏蔽 {1}', [
-                                        all.length,
-                                        blocked,
-                                      ])
-                                    : tr('刷新中…'),
-                                style: Theme.of(context).textTheme.bodySmall,
+                      return KeyedSubtree(
+                        key: _listKey,
+                        child: ListView.builder(
+                          controller: _scroll,
+                          key: PageStorageKey<String>(
+                            'channels-${_only ?? ''}',
+                          ),
+                          padding: const EdgeInsets.only(bottom: 120),
+                          scrollCacheExtent: const ScrollCacheExtent.pixels(
+                            480,
+                          ),
+                          itemCount: count,
+                          itemBuilder: (context, index) {
+                            if (index == 0) {
+                              return Padding(
+                                padding: const EdgeInsets.fromLTRB(
+                                  16,
+                                  4,
+                                  16,
+                                  8,
+                                ),
+                                child: Text(
+                                  store.loading.isEmpty || entries.isNotEmpty
+                                      ? tr('{0} 条 · 已屏蔽 {1}', [
+                                          all.length,
+                                          blocked,
+                                        ])
+                                      : tr('刷新中…'),
+                                  style: Theme.of(context).textTheme.bodySmall,
+                                ),
+                              );
+                            }
+                            if (index <= errors.length) {
+                              return _errorCard(errors[index - 1]);
+                            }
+                            final body = index - headerCount;
+                            if (empty) return _empty();
+                            if (blank) {
+                              return store.loading.isNotEmpty
+                                  ? StatusView.loading()
+                                  : StatusView(
+                                      title: tr('下拉刷新，或点右上角刷新'),
+                                      icon: Icons.campaign_outlined,
+                                    );
+                            }
+                            if (body >= entries.length) {
+                              if (store.loading.isNotEmpty) {
+                                return const Padding(
+                                  padding: EdgeInsets.all(20),
+                                  child: Center(
+                                    child: CircularProgressIndicator(),
+                                  ),
+                                );
+                              }
+                              return Padding(
+                                padding: const EdgeInsets.all(20),
+                                child: Center(
+                                  child: TextButton(
+                                    onPressed: () => store.loadMore(_only),
+                                    child: Text(tr('重试')),
+                                  ),
+                                ),
+                              );
+                            }
+                            final p = entries[body];
+                            if (verdicts[p.id]?.blocked == true &&
+                                !_expanded.contains(p.id)) {
+                              return ListTile(
+                                leading: const Icon(
+                                  Icons.visibility_off_outlined,
+                                ),
+                                title: Text(
+                                  tr('已屏蔽 · {0}', [
+                                    store.channel(p.channel)?.displayName ??
+                                        '@${p.channel}',
+                                  ]),
+                                ),
+                                subtitle: Text(verdicts[p.id]?.reason ?? ''),
+                                trailing: Text(tr('展开')),
+                                onTap: () =>
+                                    setState(() => _expanded.add(p.id)),
+                              );
+                            }
+                            return RepaintBoundary(
+                              key: _keyFor(p.id),
+                              child: ChannelPostCard(
+                                post: p,
+                                channel: store.channel(p.channel),
+                                store: store,
+                                blocked: verdicts[p.id]?.blocked == true,
                               ),
                             );
-                          }
-                          if (index <= errors.length) {
-                            return _errorCard(errors[index - 1]);
-                          }
-                          final body = index - headerCount;
-                          if (empty) return _empty();
-                          if (blank) {
-                            return store.loading.isNotEmpty
-                                ? StatusView.loading()
-                                : StatusView(
-                                    title: tr('下拉刷新，或点右上角刷新'),
-                                    icon: Icons.campaign_outlined,
-                                  );
-                          }
-                          if (body >= entries.length) {
-                            return const Padding(
-                              padding: EdgeInsets.all(20),
-                              child: Center(child: CircularProgressIndicator()),
-                            );
-                          }
-                          final p = entries[body];
-                          if (verdicts[p.id]?.blocked == true &&
-                              !_expanded.contains(p.id)) {
-                            return ListTile(
-                              leading: const Icon(
-                                Icons.visibility_off_outlined,
-                              ),
-                              title: Text(
-                                tr('已屏蔽 · {0}', [
-                                  store.channel(p.channel)?.displayName ??
-                                      '@${p.channel}',
-                                ]),
-                              ),
-                              subtitle: Text(verdicts[p.id]?.reason ?? ''),
-                              trailing: Text(tr('展开')),
-                              onTap: () => setState(() => _expanded.add(p.id)),
-                            );
-                          }
-                          return RepaintBoundary(
-                            child: ChannelPostCard(
-                              post: p,
-                              channel: store.channel(p.channel),
-                              store: store,
-                              blocked: verdicts[p.id]?.blocked == true,
-                            ),
-                          );
-                        },
+                          },
+                        ),
                       );
                     },
                   ),

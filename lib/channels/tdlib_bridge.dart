@@ -22,6 +22,7 @@ class TdlibStatus {
     this.passwordHint = '',
     this.user = '',
     this.error = '',
+    this.connection = '',
   });
 
   final bool available;
@@ -38,6 +39,7 @@ class TdlibStatus {
   final String passwordHint;
   final String user;
   final String error;
+  final String connection;
 
   factory TdlibStatus.fromMap(Map<dynamic, dynamic>? map) {
     if (map == null) return const TdlibStatus();
@@ -56,6 +58,7 @@ class TdlibStatus {
       passwordHint: map['passwordHint'] as String? ?? '',
       user: map['user'] as String? ?? '',
       error: map['error'] as String? ?? '',
+      connection: map['connection'] as String? ?? '',
     );
   }
 }
@@ -74,19 +77,37 @@ class TdlibChat {
 }
 
 class TdlibBridge extends ChangeNotifier {
-  TdlibBridge();
+  TdlibBridge() {
+    _listen();
+  }
 
   var _listening = false;
 
   void _listen() {
     if (_listening || kIsWeb || !Platform.isAndroid) return;
     _listening = true;
-    _events.receiveBroadcastStream().listen((event) {
-      if (event is Map) {
-        status = TdlibStatus.fromMap(event);
+    _events.receiveBroadcastStream().listen(
+      (event) {
+        if (event is Map) {
+          status = TdlibStatus.fromMap(event);
+          notifyListeners();
+        }
+      },
+      onError: (Object error) {
+        _listening = false;
+        status = TdlibStatus(
+          available: status.available,
+          state: 'failed',
+          label: 'TDLib 状态通道失败',
+          apiId: status.apiId,
+          hasCredentials: status.hasCredentials,
+          hasLocalSession: status.hasLocalSession,
+          error: '$error',
+          connection: status.connection,
+        );
         notifyListeners();
-      }
-    }, onError: (_) {});
+      },
+    );
   }
 
   static const _methods = MethodChannel('guoapp/tdlib');
@@ -183,7 +204,7 @@ class TdlibBridge extends ChangeNotifier {
       'username': username,
       'before': before,
       'query': query,
-    });
+    }).timeout(const Duration(seconds: 8));
     final map = Map<String, dynamic>.from(raw as Map);
     final info = map['info'] is Map
         ? Map<String, dynamic>.from(map['info'] as Map)
@@ -210,7 +231,7 @@ class TdlibBridge extends ChangeNotifier {
       'channel': channel,
       'before': before,
       'query': query,
-    });
+    }).timeout(const Duration(seconds: 8));
     final map = Map<String, dynamic>.from(raw as Map);
     return TgChannelPage(
       posts: _posts(map['posts']),
@@ -263,7 +284,9 @@ class TdlibBridge extends ChangeNotifier {
     if (kIsWeb || !Platform.isAndroid) return;
     try {
       await _invoke('setProxy', {'port': port});
-    } catch (_) {}
+    } catch (e) {
+      debugPrint('tdlib setProxy: $e');
+    }
   }
 
   Future<void> pauseDownloads() async {
@@ -294,7 +317,7 @@ class TdlibBridge extends ChangeNotifier {
       throw StateError('当前平台尚未接入 TDLib 原生库');
     }
     final result = await _methods.invokeMethod(method, args);
-    _listen();
+    if (!_listening) _listen();
     return result;
   }
 }

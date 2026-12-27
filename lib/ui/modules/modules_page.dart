@@ -107,6 +107,7 @@ class _ModulesPageState extends State<ModulesPage>
   final _selectedRepo = <String>{};
   String _busyLabel = '';
   var _revision = 0;
+  String? _deleteId;
   String _jaVersion = japaneseAsmrSectionVersion;
   String? _jaUpdateVersion;
   bool _jaUpdating = false;
@@ -961,6 +962,36 @@ class _ModulesPageState extends State<ModulesPage>
     if (await _confirmUninstall(module)) await _remove(module);
   }
 
+  void _revealDelete(SourceModule module) {
+    if (!_canInstall) {
+      _show(tr('当前不能删除模块'));
+      return;
+    }
+    setState(() => _deleteId = module.id);
+  }
+
+  Future<void> _deleteModule(SourceModule module) async {
+    final accepted = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: Text(tr('删除模块「{0}」？', [module.name])),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: Text(tr('取消')),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: Text(tr('删除')),
+          ),
+        ],
+      ),
+    );
+    if (accepted != true) return;
+    if (mounted) setState(() => _deleteId = null);
+    await _remove(module);
+  }
+
   Future<bool> _confirmUninstall(SourceModule module) async {
     final accepted = await showDialog<bool>(
       context: context,
@@ -1162,6 +1193,9 @@ class _ModulesPageState extends State<ModulesPage>
     Widget card(SourceModule module) => _InstalledCard(
       key: ValueKey(module.id),
       module: module,
+      showDelete: _deleteId == module.id,
+      onLongPress: () => _revealDelete(module),
+      onDelete: () => _deleteModule(module),
       update: _updateFor(module, latest[canonicalModuleId(module.id)]),
       enabled: _store.sourceEnabled(module.id),
       onToggle: _toggleFor(module),
@@ -1238,6 +1272,7 @@ class _ModulesPageState extends State<ModulesPage>
         },
         builder: (context, candidates, _) => LongPressDraggable<String>(
           data: module.id,
+          onDragStarted: () => _revealDelete(module),
           feedback: Material(
             color: Colors.transparent,
             child: SizedBox(
@@ -2041,6 +2076,7 @@ class _ModuleCard extends StatelessWidget {
     this.leading = const [],
     this.actions = const [],
     this.onTap,
+    this.onLongPress,
     this.active = false,
   });
   final String name;
@@ -2052,6 +2088,7 @@ class _ModuleCard extends StatelessWidget {
   final List<Widget> leading;
   final List<Widget> actions;
   final VoidCallback? onTap;
+  final VoidCallback? onLongPress;
   final bool active;
 
   void _reveal(BuildContext context) {
@@ -2127,6 +2164,7 @@ class _ModuleCard extends StatelessWidget {
         children: [
           InkWell(
             onTap: television ? null : onTap,
+            onLongPress: television ? null : onLongPress,
             child: Column(
               children: [
                 header,
@@ -2178,6 +2216,7 @@ class _ModuleCard extends StatelessWidget {
         clipBehavior: Clip.antiAlias,
         child: InkWell(
           onTap: onTap,
+          onLongPress: onLongPress,
           child: Padding(
             padding: const EdgeInsets.fromLTRB(16, 16, 12, 14),
             child: Column(
@@ -2336,6 +2375,7 @@ class _ModuleCard extends StatelessWidget {
           clipBehavior: Clip.antiAlias,
           child: InkWell(
             onTap: onTap,
+            onLongPress: onLongPress,
             child: Padding(
               padding: const EdgeInsets.fromLTRB(8, 6, 8, 6),
               child: Column(
@@ -2506,6 +2546,9 @@ class _InstalledCard extends StatelessWidget {
     required this.onUpdate,
     required this.onExport,
     required this.onUninstall,
+    this.showDelete = false,
+    this.onLongPress,
+    this.onDelete,
   });
   final SourceModule module;
   final ModuleIndexEntry? update;
@@ -2517,6 +2560,9 @@ class _InstalledCard extends StatelessWidget {
   final VoidCallback? onUpdate;
   final VoidCallback? onExport;
   final VoidCallback? onUninstall;
+  final bool showDelete;
+  final VoidCallback? onLongPress;
+  final VoidCallback? onDelete;
 
   @override
   Widget build(BuildContext context) {
@@ -2559,6 +2605,7 @@ class _InstalledCard extends StatelessWidget {
               ),
             ),
       onTap: onDetails,
+      onLongPress: onLongPress,
       leading: [
         if (!television && sourceAccountAvailable(module.id))
           // 登录行右边留出和卸载行图标等宽的占位，两个按钮
@@ -2653,7 +2700,21 @@ class _InstalledCard extends StatelessWidget {
               ),
             ],
     );
-    return television && !enabled ? Opacity(opacity: 0.4, child: card) : card;
+    final shown = television && !enabled
+        ? Opacity(opacity: 0.4, child: card)
+        : card;
+    if (!showDelete || onDelete == null) return shown;
+    return Stack(
+      clipBehavior: Clip.none,
+      children: [
+        shown,
+        Positioned(
+          right: 8,
+          top: 8,
+          child: FilledButton(onPressed: onDelete, child: Text(tr('删除'))),
+        ),
+      ],
+    );
   }
 }
 

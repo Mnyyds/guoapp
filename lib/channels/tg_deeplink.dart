@@ -191,6 +191,30 @@ sealed class TgDeepLink {
   };
 }
 
+class TelegramLaunch {
+  const TelegramLaunch({required this.webUrl, this.appUrl});
+  final String webUrl;
+  final String? appUrl;
+}
+
+TelegramLaunch? telegramLaunchFor(String raw) {
+  final deep = TgDeepLink.parse(raw);
+  if (deep == null) return null;
+  final web = switch (deep) {
+    TgBotDeepLink(:final link) => link.webUrl,
+    TgChannelLink(:final username, :final msgId) =>
+      msgId == null
+          ? 'https://t.me/$username'
+          : 'https://t.me/$username/$msgId',
+    TgPrivateLink(:final chatId, :final msgId) =>
+      msgId == null
+          ? 'https://t.me/c/${-1000000000000 - chatId}'
+          : 'https://t.me/c/${-1000000000000 - chatId}/$msgId',
+    TgInviteLink(:final link) => link,
+  };
+  return TelegramLaunch(webUrl: web, appUrl: deep.tgNativeUrl);
+}
+
 class TgBotDeepLink extends TgDeepLink {
   const TgBotDeepLink(this.link);
   final TgBotLink link;

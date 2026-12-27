@@ -61,4 +61,28 @@ void main() {
     );
     expect(TgDeepLink.parse('@telegram'), isA<TgChannelLink>());
   });
+
+  test('telegram links map to the app url before the browser', () {
+    expect(
+      telegramLaunchFor('https://t.me/durov')?.appUrl,
+      'tg://resolve?domain=durov',
+    );
+    expect(
+      telegramLaunchFor('t.me/durov/12')?.appUrl,
+      'tg://resolve?domain=durov&post=12',
+    );
+    expect(
+      telegramLaunchFor('https://t.me/joinchat/AbCdEf')?.appUrl,
+      'tg://join?invite=AbCdEf',
+    );
+    expect(
+      telegramLaunchFor('https://t.me/+AbCdEf')?.appUrl,
+      'tg://join?invite=AbCdEf',
+    );
+    expect(
+      telegramLaunchFor('https://t.me/samplebot?start=hello')?.appUrl,
+      'tg://resolve?domain=samplebot&start=hello',
+    );
+    expect(telegramLaunchFor('https://mypikpak.com/s/abc'), isNull);
+  });
 }

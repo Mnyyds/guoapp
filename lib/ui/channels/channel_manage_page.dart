@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../app_language.dart';
 import '../../channels/tg_filter.dart';
@@ -26,11 +27,34 @@ class _ChannelManagePageState extends State<ChannelManagePage> {
   var _kind = TgRuleKind.keyword;
   var _adult = false;
   String? _note;
+  bool? _channelsExpanded;
+  bool? _rulesExpanded;
 
   @override
   void initState() {
     super.initState();
     _base.text = widget.store.baseUrl;
+    _loadExpanded();
+  }
+
+  Future<void> _loadExpanded() async {
+    final prefs = await SharedPreferences.getInstance();
+    if (!mounted) return;
+    setState(() {
+      if (prefs.containsKey('channelsManageChannelsExpanded')) {
+        _channelsExpanded = prefs.getBool('channelsManageChannelsExpanded');
+      }
+      if (prefs.containsKey('channelsManageRulesExpanded')) {
+        _rulesExpanded = prefs.getBool('channelsManageRulesExpanded');
+      }
+    });
+  }
+
+  bool _expanded(bool? saved, int count) => saved ?? count <= 5;
+
+  Future<void> _setExpanded(String key, bool value) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(key, value);
   }
 
   @override
@@ -103,11 +127,13 @@ class _ChannelManagePageState extends State<ChannelManagePage> {
                           ),
                           onSubmitted: (_) => _subscribe(),
                         ),
-                        SwitchListTile(
+                        ListTile(
                           contentPadding: EdgeInsets.zero,
                           title: Text(tr('限制级频道')),
-                          value: _adult,
-                          onChanged: (v) => setState(() => _adult = v),
+                          trailing: AppSwitch(
+                            value: _adult,
+                            onChanged: (v) => setState(() => _adult = v),
+                          ),
                         ),
                         FilledButton(
                           onPressed: _subscribe,
@@ -124,21 +150,33 @@ class _ChannelManagePageState extends State<ChannelManagePage> {
               ),
               if (visible.isNotEmpty) ...[
                 const SizedBox(height: 16),
-                GroupCard(
-                  children: [
-                    for (final c in visible)
-                      ListTile(
-                        title: Text(c.displayName),
-                        subtitle: Text(
-                          '@${c.username}${c.subscribers.isEmpty ? '' : ' · ${c.subscribers}'}',
-                        ),
-                        trailing: TextButton(
-                          onPressed: () => store.remove(c.id),
-                          child: Text(tr('退订')),
-                        ),
-                      ),
-                  ],
+                _FoldHeader(
+                  title: tr('已添加频道（{0}）', [visible.length]),
+                  expanded: _expanded(_channelsExpanded, visible.length),
+                  onTap: () {
+                    final next = !_expanded(_channelsExpanded, visible.length);
+                    setState(() => _channelsExpanded = next);
+                    _setExpanded('channelsManageChannelsExpanded', next);
+                  },
                 ),
+                if (_expanded(_channelsExpanded, visible.length)) ...[
+                  const SizedBox(height: 8),
+                  GroupCard(
+                    children: [
+                      for (final c in visible)
+                        ListTile(
+                          title: Text(c.displayName),
+                          subtitle: Text(
+                            '@${c.username}${c.subscribers.isEmpty ? '' : ' · ${c.subscribers}'}',
+                          ),
+                          trailing: TextButton(
+                            onPressed: () => store.remove(c.id),
+                            child: Text(tr('退订')),
+                          ),
+                        ),
+                    ],
+                  ),
+                ],
               ],
               const SizedBox(height: 16),
               GroupCard(
@@ -214,25 +252,37 @@ class _ChannelManagePageState extends State<ChannelManagePage> {
               ),
               if (store.rules.isNotEmpty) ...[
                 const SizedBox(height: 16),
-                GroupCard(
-                  children: [
-                    for (final r in store.rules)
-                      ListTile(
-                        title: Text(r.pattern),
-                        subtitle: Text(
-                          '${r.kind.label} · ${r.channel == null ? tr('全部频道') : '@${r.channel}'}',
-                        ),
-                        leading: Checkbox(
-                          value: r.enabled,
-                          onChanged: (_) => store.toggleRule(r.id),
-                        ),
-                        trailing: IconButton(
-                          icon: const Icon(Icons.delete_outline),
-                          onPressed: () => store.removeRule(r.id),
-                        ),
-                      ),
-                  ],
+                _FoldHeader(
+                  title: tr('已添加规则（{0}）', [store.rules.length]),
+                  expanded: _expanded(_rulesExpanded, store.rules.length),
+                  onTap: () {
+                    final next = !_expanded(_rulesExpanded, store.rules.length);
+                    setState(() => _rulesExpanded = next);
+                    _setExpanded('channelsManageRulesExpanded', next);
+                  },
                 ),
+                if (_expanded(_rulesExpanded, store.rules.length)) ...[
+                  const SizedBox(height: 8),
+                  GroupCard(
+                    children: [
+                      for (final r in store.rules)
+                        ListTile(
+                          title: Text(r.pattern),
+                          subtitle: Text(
+                            '${r.kind.label} · ${r.channel == null ? tr('全部频道') : '@${r.channel}'}',
+                          ),
+                          leading: Checkbox(
+                            value: r.enabled,
+                            onChanged: (_) => store.toggleRule(r.id),
+                          ),
+                          trailing: IconButton(
+                            icon: const Icon(Icons.delete_outline),
+                            onPressed: () => store.removeRule(r.id),
+                          ),
+                        ),
+                    ],
+                  ),
+                ],
               ],
               const SizedBox(height: 16),
               GroupCard(
@@ -319,6 +369,39 @@ class _ChannelManagePageState extends State<ChannelManagePage> {
             ],
           );
         },
+      ),
+    );
+  }
+}
+
+class _FoldHeader extends StatelessWidget {
+  const _FoldHeader({
+    required this.title,
+    required this.expanded,
+    required this.onTap,
+  });
+
+  final String title;
+  final bool expanded;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    return Material(
+      color: colors.surfaceContainer,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(18),
+        side: BorderSide(color: colors.outlineVariant.withValues(alpha: .35)),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: ListTile(
+        contentPadding: const EdgeInsets.symmetric(horizontal: 16),
+        title: Text(title),
+        trailing: Icon(
+          expanded ? Icons.expand_less_rounded : Icons.expand_more_rounded,
+        ),
+        onTap: onTap,
       ),
     );
   }

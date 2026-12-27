@@ -3,12 +3,18 @@ import 'dart:io';
 import '../vpn/subscription_manager.dart';
 import 'tg_client.dart';
 
+const channelProxyModule = 'channels';
+
 String channelFindProxy(Uri uri) {
   final host = uri.host;
   if (host == '127.0.0.1' || host == 'localhost' || host == '::1') {
     return 'DIRECT';
   }
-  return VpnController.instance.findProxyForUtility(uri);
+  final vpn = VpnController.instance;
+  if (vpn.moduleUsesProxy(channelProxyModule)) {
+    return 'PROXY 127.0.0.1:${vpn.port}';
+  }
+  return 'DIRECT';
 }
 
 HttpClient channelHttpClient() {
@@ -28,8 +34,14 @@ String? channelProxyForUrl(String url) {
 
 String? channelProxyUrl() {
   final vpn = VpnController.instance;
-  if (vpn.mode != 'direct' && vpn.running && vpn.port > 0) {
+  if (vpn.moduleUsesProxy(channelProxyModule)) {
     return 'http://127.0.0.1:${vpn.port}';
   }
   return null;
+}
+
+int channelTdlibProxyPort() {
+  final vpn = VpnController.instance;
+  if (vpn.moduleUsesProxy(channelProxyModule)) return vpn.port;
+  return 0;
 }

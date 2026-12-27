@@ -215,6 +215,9 @@ sealed interface TGDeepLink {
 /** Engine contract matching iOS `TDEngine` (implemented by `TDLibJniEngine` when TDLib AAR is linked). */
 interface TDEngine : TDFileStreamSource {
     var onState: ((TDAuthState) -> Unit)?
+    var onConnection: ((String) -> Unit)?
+        get() = null
+        set(_) {}
     suspend fun start(credentials: TDCredentials, dir: java.io.File, dbKey: String)
     suspend fun sendPhone(phone: String)
     suspend fun sendCode(code: String)

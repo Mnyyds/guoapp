@@ -37,6 +37,8 @@ class TgStore extends ChangeNotifier {
   bool heuristics = true;
   String baseUrl = '';
   bool loaded = false;
+  String selectedFeed = '';
+  final feedProgress = <String, Map<String, Object?>>{};
   final _verdicts = <String, TgVerdict>{};
   var _verdictEpoch = 0;
 
@@ -74,6 +76,19 @@ class TgStore extends ChangeNotifier {
           );
           heuristics = json['heuristics'] != false;
           baseUrl = json['baseUrl'] as String? ?? '';
+          selectedFeed = json['selectedFeed'] as String? ?? '';
+          final progress = json['feedProgress'];
+          if (progress is Map) {
+            feedProgress
+              ..clear()
+              ..addAll({
+                for (final entry in progress.entries)
+                  if (entry.value is Map)
+                    entry.key.toString(): Map<String, Object?>.from(
+                      entry.value as Map,
+                    ),
+              });
+          }
           client.base = baseUrl.trim().isEmpty
               ? 'https://t.me'
               : baseUrl.trim().replaceAll(RegExp(r'/$'), '');
@@ -104,8 +119,27 @@ class TgStore extends ChangeNotifier {
         'mode': mode.name,
         'heuristics': heuristics,
         'baseUrl': baseUrl,
+        'selectedFeed': selectedFeed,
+        'feedProgress': feedProgress,
       }),
     );
+  }
+
+  Future<void> saveFeedProgress({
+    required String feed,
+    required String channel,
+    required int msgId,
+    required double intra,
+    required double offset,
+  }) async {
+    selectedFeed = feed;
+    feedProgress[feed] = {
+      'channel': channel,
+      'msgId': msgId,
+      'intra': intra,
+      'offset': offset,
+    };
+    await _save();
   }
 
   Future<void> _savePosts(String id) async {
@@ -248,18 +282,20 @@ class TgStore extends ChangeNotifier {
     notifyListeners();
     try {
       final cursor = more ? before[c.id] : null;
+      final webOk = c.previewUnavailable == null;
       var tdReady = tdlib.status.ready;
-      if (!tdReady && tdlib.status.starting) {
+      if (!tdReady && tdlib.status.starting && !webOk) {
         tdReady = await tdlib.waitUntilSettled();
       }
       var loadedTd = false;
       if (tdReady) {
         loadedTd = await _loadViaTdlib(c, cursor, more);
       }
-      if (!loadedTd &&
-          c.previewUnavailable == null &&
-          !tdRestricted.contains(c.id)) {
+      if (!loadedTd && webOk) {
         await _loadViaWeb(c, cursor, more);
+      } else if (!loadedTd && !webOk) {
+        needsTdLogin.add(c.id);
+        errors[c.id] = c.previewUnavailable ?? '需要登录 TDLib';
       }
     } finally {
       loading.remove(c.id);
@@ -269,7 +305,9 @@ class TgStore extends ChangeNotifier {
 
   Future<bool> _loadViaTdlib(TgChannel c, int? cursor, bool more) async {
     try {
-      final page = await tdlib.channelPage(c.username, before: cursor);
+      final page = await tdlib
+          .channelPage(c.username, before: cursor)
+          .timeout(const Duration(seconds: 8));
       _merge(c, page, more: more);
       errors.remove(c.id);
       needsTdLogin.remove(c.id);
@@ -280,8 +318,6 @@ class TgStore extends ChangeNotifier {
       final msg = '$e';
       if (msg.contains('受限') || msg.contains('sensitive')) {
         tdRestricted.add(c.id);
-        errors[c.id] = msg;
-        return true;
       }
       return false;
     }

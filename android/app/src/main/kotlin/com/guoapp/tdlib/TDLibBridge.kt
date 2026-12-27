@@ -16,6 +16,7 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import java.io.File
 import java.io.OutputStream
 import java.net.InetAddress
@@ -44,6 +45,8 @@ class TDLibBridge(
     @Volatile private var restarts = 0
     @Volatile private var sink: EventChannel.EventSink? = null
     @Volatile private var streamPort = 0
+    @Volatile private var proxyPort = 0
+    @Volatile private var connection = ""
     private var server: ServerSocket? = null
 
     val baseDir: File = File(ctx.filesDir, "tdlib")
@@ -51,11 +54,13 @@ class TDLibBridge(
     init {
         methods.setMethodCallHandler(this)
         events.setStreamHandler(this)
+        android.util.Log.i("GuoTD", "bridge ready, client not started")
     }
 
     fun dispose() {
         methods.setMethodCallHandler(null)
         events.setStreamHandler(null)
+        sink = null
         runCatching { server?.close() }
         server = null
     }
@@ -70,11 +75,13 @@ class TDLibBridge(
     }
 
     override fun onMethodCall(call: MethodCall, result: MethodChannel.Result) {
+        android.util.Log.i("GuoTD", "method ${call.method}")
         scope.launch {
             try {
                 val value = handle(call)
                 main.post { result.success(value) }
             } catch (t: Throwable) {
+                android.util.Log.e("GuoTD", "method ${call.method} failed", t)
                 main.post { result.error("tdlib", t.message ?: t.javaClass.simpleName, null) }
             }
         }
@@ -86,7 +93,10 @@ class TDLibBridge(
             val creds = TDCredentials(call.argument<String>("apiId").orEmpty(), call.argument<String>("apiHash").orEmpty())
             if (!creds.isValid) throw IllegalArgumentException("api_id 应为数字，api_hash 应为 32 位十六进制")
             sp.edit().putString(KEY_API_ID, creds.apiId.trim()).putString(KEY_API_HASH, creds.apiHash.trim().lowercase()).apply()
-            if (auth is TDAuthState.NeedsCredentials) setAuth(TDAuthState.Idle)
+            if (engine != null && (auth is TDAuthState.Starting || auth is TDAuthState.NeedsCredentials)) {
+                engine = null
+            }
+            start()
             statusMap()
         }
         "clearCredentials" -> {
@@ -175,8 +185,8 @@ class TDLibBridge(
             null
         }
         "setProxy" -> {
-            val port = call.argument<Int>("port") ?: 0
-            engine?.setHttpProxy(port)
+            proxyPort = call.argument<Int>("port") ?: 0
+            engine?.setHttpProxy(proxyPort)
             null
         }
         else -> throw IllegalArgumentException("未知方法 ${call.method}")
@@ -222,10 +232,17 @@ class TDLibBridge(
         File(baseDir, "files").mkdirs()
         explicitLogout = false
         created.onState = { st -> applyState(st) }
+        created.onConnection = { label ->
+            connection = label
+            emitAuth()
+        }
         engine = created
         setAuth(TDAuthState.Starting)
         try {
-            withContext(Dispatchers.IO) { created.start(creds, baseDir, databaseKey()) }
+            withContext(Dispatchers.IO) {
+                created.start(creds, baseDir, databaseKey())
+                created.setHttpProxy(proxyPort)
+            }
         } catch (t: Throwable) {
             engine = null
             setAuth(TDAuthState.Failed(t.message ?: t.javaClass.simpleName))
@@ -327,7 +344,7 @@ class TDLibBridge(
         return info
     }
 
-    private suspend fun channelPage(username: String, before: Int?, query: String?): Map<String, Any?> {
+    private suspend fun channelPage(username: String, before: Int?, query: String?): Map<String, Any?> = withTimeout(8000) {
         if (auth.isStarting) waitUntilSettled()
         val info = channel(username)
         val e = requireReady()
@@ -340,7 +357,7 @@ class TDLibBridge(
         if (list.isEmpty() && before == null && info.restriction.isNotEmpty()) {
             throw TDException.Restricted(username, info.restriction)
         }
-        return mapOf(
+        mapOf(
             "info" to mapOf(
                 "chatId" to info.chatId,
                 "title" to info.title,
@@ -353,7 +370,7 @@ class TDLibBridge(
         )
     }
 
-    private suspend fun history(chatId: Long, channel: String, before: Int, query: String?): Map<String, Any?> {
+    private suspend fun history(chatId: Long, channel: String, before: Int, query: String?): Map<String, Any?> = withTimeout(8000) {
         if (auth.isStarting) waitUntilSettled()
         val e = requireReady()
         val fromId = if (before == 0) 0L else TDMsgId.td(before)
@@ -362,7 +379,7 @@ class TDLibBridge(
             else e.history(chatId, channel, fromId, 30)
         }
         cachePosts(list, chatId)
-        return mapOf("posts" to list.map(::postMap), "before" to list.minOfOrNull { it.msgId })
+        mapOf("posts" to list.map(::postMap), "before" to list.minOfOrNull { it.msgId })
     }
 
     private suspend fun resolvePost(channel: String, msgId: Int, chatId: Long?): Map<String, Any?>? {
@@ -506,6 +523,7 @@ class TDLibBridge(
 
     private fun setAuth(next: TDAuthState) {
         auth = next
+        android.util.Log.i("GuoTD", "auth ${authKey(next)} ${next.label}")
         emitAuth()
     }
 
@@ -531,6 +549,7 @@ class TDLibBridge(
             "passwordHint" to ((auth as? TDAuthState.WaitPassword)?.hint ?: ""),
             "user" to ((auth as? TDAuthState.Ready)?.user ?: ""),
             "error" to ((auth as? TDAuthState.Failed)?.message ?: (auth as? TDAuthState.Unavailable)?.reason ?: ""),
+            "connection" to connection,
         )
     }
 

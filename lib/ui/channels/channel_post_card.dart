@@ -396,46 +396,61 @@ class _MediaGrid extends StatelessWidget {
     }
     return AspectRatio(
       aspectRatio: aspect,
-      child: InkWell(
-        onTap: () =>
-            openChannelMedia(context, store, post, index, chatId: chatId),
-        child: Stack(
-          fit: StackFit.expand,
-          children: [
-            Hero(
-              tag: 'channel-image-${m.thumb}',
-              child: ChannelImage(
-                url: m.thumb,
-                tdlib: store.tdlib,
-                decodeWidth: _tileDecodeWidth(context),
-              ),
-            ),
-            if (video)
-              const Center(
-                child: Icon(Icons.play_circle, color: Colors.white, size: 44),
-              ),
-            if (video && m.duration > 0)
-              Positioned(
-                right: 6,
-                bottom: 6,
-                child: DecoratedBox(
-                  decoration: BoxDecoration(
-                    color: Colors.black54,
-                    borderRadius: BorderRadius.circular(99),
-                  ),
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 6,
-                      vertical: 2,
-                    ),
-                    child: Text(
-                      _clock(m.duration),
-                      style: const TextStyle(color: Colors.white, fontSize: 11),
-                    ),
+      child: Material(
+        color: Colors.transparent,
+        child: InkWell(
+          borderRadius: BorderRadius.circular(8),
+          onTap: () =>
+              openChannelMedia(context, store, post, index, chatId: chatId),
+          child: ClipRRect(
+            borderRadius: BorderRadius.circular(8),
+            clipBehavior: Clip.antiAlias,
+            child: Stack(
+              fit: StackFit.expand,
+              children: [
+                Hero(
+                  tag: 'channel-image-${m.thumb}',
+                  child: ChannelImage(
+                    url: m.thumb,
+                    tdlib: store.tdlib,
+                    decodeWidth: _tileDecodeWidth(context),
                   ),
                 ),
-              ),
-          ],
+                if (video)
+                  const Center(
+                    child: Icon(
+                      Icons.play_circle,
+                      color: Colors.white,
+                      size: 44,
+                    ),
+                  ),
+                if (video && m.duration > 0)
+                  Positioned(
+                    right: 6,
+                    bottom: 6,
+                    child: DecoratedBox(
+                      decoration: BoxDecoration(
+                        color: Colors.black54,
+                        borderRadius: BorderRadius.circular(99),
+                      ),
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 6,
+                          vertical: 2,
+                        ),
+                        child: Text(
+                          _clock(m.duration),
+                          style: const TextStyle(
+                            color: Colors.white,
+                            fontSize: 11,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          ),
         ),
       ),
     );

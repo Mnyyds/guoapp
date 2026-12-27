@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
 import '../../app_language.dart';
@@ -24,6 +26,8 @@ class _TdlibLoginPageState extends State<TdlibLoginPage> {
   final _password = TextEditingController();
   String? _note;
   bool _busy = false;
+  Timer? _poll;
+  DateTime? _startingSince;
 
   @override
   void initState() {
@@ -45,6 +49,25 @@ class _TdlibLoginPageState extends State<TdlibLoginPage> {
       _note = '$e';
     }
     if (mounted) setState(() {});
+    _poll?.cancel();
+    _poll = Timer.periodic(const Duration(milliseconds: 500), (_) {
+      final status = widget.store.tdlib.status;
+      if (!status.starting) {
+        _startingSince = null;
+        return;
+      }
+      _startingSince ??= DateTime.now();
+      unawaited(widget.store.tdlib.refresh());
+      if (DateTime.now().difference(_startingSince!) >=
+          const Duration(seconds: 10)) {
+        final detail = status.connection.isEmpty
+            ? status.label
+            : status.connection;
+        setState(() {
+          _note = '10 秒内没有收到 TDLib 登录状态：$detail';
+        });
+      }
+    });
   }
 
   @override
@@ -54,6 +77,7 @@ class _TdlibLoginPageState extends State<TdlibLoginPage> {
     _phone.dispose();
     _code.dispose();
     _password.dispose();
+    _poll?.cancel();
     super.dispose();
   }
 
@@ -89,6 +113,7 @@ class _TdlibLoginPageState extends State<TdlibLoginPage> {
                 children: [
                   ListTile(
                     title: Text(s.label.isEmpty ? tr('未启动') : s.label),
+                    subtitle: s.connection.isEmpty ? null : Text(s.connection),
                     trailing: _busy || s.starting
                         ? const SizedBox.square(
                             dimension: 18,
@@ -96,6 +121,11 @@ class _TdlibLoginPageState extends State<TdlibLoginPage> {
                           )
                         : null,
                   ),
+                  if (s.error.isNotEmpty)
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(12, 0, 12, 12),
+                      child: Text(s.error),
+                    ),
                   if (!s.available)
                     Padding(
                       padding: const EdgeInsets.all(12),
@@ -150,6 +180,9 @@ class _TdlibLoginPageState extends State<TdlibLoginPage> {
                               _apiHash.text,
                             );
                             _note = tr('已保存到本机');
+                            if (!td.status.ready && td.status.hasCredentials) {
+                              await td.start();
+                            }
                           }),
                           child: Text(tr('仅保存到本机')),
                         ),
@@ -188,7 +221,11 @@ class _TdlibLoginPageState extends State<TdlibLoginPage> {
                           onPressed: _busy ? null : () => _run(td.start),
                           child: Text(tr('启动 TDLib')),
                         ),
-                        'starting' => Text(tr('正在连接 Telegram 服务器…')),
+                        'starting' => Text(
+                          s.connection.isEmpty
+                              ? tr('正在连接 Telegram 服务器…')
+                              : s.connection,
+                        ),
                         'waitPhone' => Column(
                           children: [
                             FormTextField(

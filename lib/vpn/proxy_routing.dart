@@ -20,6 +20,7 @@ List<(String, String, String)> proxyModuleEntries() => [
   ('anime', '动漫', 'anime'),
   ('manga', '漫画', 'manga'),
   ('asmr', 'ASMR', 'asmr'),
+  ('channels', '频道', 'channels'),
   for (final site in SourceSite.allValues) (site.id, site.name, site.groupId),
 ];
 
