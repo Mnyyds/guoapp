@@ -82,22 +82,39 @@ class DramaCover extends StatelessWidget {
     final blurred =
         CoverBlurScope.of(context)?.blurs(drama, explore: exploreBlur) ?? false;
     if (blurred) {
-      image = FittedBox(
-        fit: BoxFit.cover,
-        child: SizedBox(
-          width: 96,
-          height: 144,
-          child: RepaintBoundary(
-            child: ImageFiltered(
-              imageFilter: ImageFilter.blur(
-                sigmaX: 8,
-                sigmaY: 8,
-                tileMode: TileMode.clamp,
+      // 模糊层按卡片实际宽高比缩小后放大铺满：竖版短剧/漫画与
+      // 横版动漫都填满不错位（写死 96x144 竖版尺寸会让横版卡
+      // 模糊图只占上半、下半露白）。sigma 随放大倍数反比缩放，
+      // 各尺寸下模糊强度一致；只算小图，滚动不卡。
+      final cover = image;
+      image = LayoutBuilder(
+        builder: (context, constraints) {
+          final w = constraints.maxWidth;
+          final h = constraints.maxHeight;
+          final bounded = w.isFinite && h.isFinite && w > 0 && h > 0;
+          final boxWidth = 96.0;
+          final boxHeight = bounded ? boxWidth * h / w : 144.0;
+          final sigma = bounded ? 10 * boxWidth / w : 8.0;
+          return ClipRect(
+            child: FittedBox(
+              fit: BoxFit.cover,
+              child: SizedBox(
+                width: boxWidth,
+                height: boxHeight,
+                child: RepaintBoundary(
+                  child: ImageFiltered(
+                    imageFilter: ImageFilter.blur(
+                      sigmaX: sigma,
+                      sigmaY: sigma,
+                      tileMode: TileMode.clamp,
+                    ),
+                    child: cover,
+                  ),
+                ),
               ),
-              child: image,
             ),
-          ),
-        ),
+          );
+        },
       );
     }
     return ClipRSuperellipse(
@@ -105,7 +122,8 @@ class DramaCover extends StatelessWidget {
       child: Stack(
         fit: StackFit.expand,
         children: [
-          image,
+          // 严格等于封面框，不让模糊层溢出到标题区。
+          Positioned.fill(child: ClipRect(child: image)),
           if (details && (drama.badge.isNotEmpty || drama.episodes > 0))
             Positioned(
               left: 9,

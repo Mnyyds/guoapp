@@ -20,12 +20,14 @@ class CategoryTabs<T> extends StatefulWidget {
     this.startInset = 0,
     this.onShowAll,
     this.pager,
+    this.hideFocusRing = false,
   });
   static const phoneHeight = 48.0;
   final List<ChoiceOption<T>> options;
   final double startInset;
   final T selected;
   final PageController? pager;
+  final bool hideFocusRing;
   final ValueChanged<T> onSelected;
   final void Function(BuildContext anchor)? onShowAll;
 
@@ -105,7 +107,9 @@ class _CategoryTabsState<T> extends State<CategoryTabs<T>> {
       (o) => o.value == widget.selected,
     );
     final duration = _duration;
-    final slide = widget.pager == null
+    final slide = widget.hideFocusRing
+        ? Duration.zero
+        : widget.pager == null
         ? duration
         : _bridgeJump && duration != Duration.zero
         ? PageMotion.nonlinearDuration
@@ -186,6 +190,7 @@ class _CategoryTabsState<T> extends State<CategoryTabs<T>> {
                                 fontSize: fontSize,
                                 padding: padding,
                                 onTap: () => widget.onSelected(option.value),
+                                hideFocusRing: widget.hideFocusRing,
                               ),
                             ),
                         ],
@@ -211,8 +216,10 @@ class _Tab extends StatelessWidget {
     required this.fontSize,
     required this.padding,
     required this.onTap,
+    this.hideFocusRing = false,
   });
   final String label;
+  final bool hideFocusRing;
   final bool selected;
   final Duration duration;
   final double fontSize;
@@ -259,12 +266,14 @@ class _Tab extends StatelessWidget {
     return Semantics(
       selected: selected,
       child: FocusRing(
-        radius: 8,
+        radius: hideFocusRing ? 99 : 8,
         offset: -3,
         child: InkWell(
           onTap: onTap,
           focusColor: Colors.transparent,
-          borderRadius: BorderRadius.circular(8),
+          splashColor: hideFocusRing ? Colors.transparent : null,
+          highlightColor: hideFocusRing ? Colors.transparent : null,
+          borderRadius: BorderRadius.circular(hideFocusRing ? 99 : 8),
           child: Padding(
             padding: EdgeInsets.symmetric(horizontal: padding),
             child: Center(

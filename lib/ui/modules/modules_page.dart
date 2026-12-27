@@ -8,6 +8,7 @@ import 'package:path/path.dart' as path;
 import 'package:path_provider/path_provider.dart';
 
 import '../../app_language.dart';
+import '../../japaneseasmr_module.dart';
 import '../../core_bridge.dart';
 import '../../lan_module_server.dart';
 import '../../local_store.dart';
@@ -87,6 +88,13 @@ class _ModulesPageState extends State<ModulesPage>
   // 有哪些模块（不空白），之后进页面直接显示上次缓存的列表，
   // 点刷新才实时拉两边最新、只查有没有模块更新。
   static const _indexCacheKey = 'moduleIndexCacheV1';
+  static const _subscriptionsKey = 'moduleSubscriptionsV1';
+  static const _collapsedReposKey = 'moduleRepoCollapsedV1';
+  // 自定义订阅：每个订阅在「我的仓库」下面单独一栏，多个各一栏。
+  List<({String url, String name})> _subscriptions = const [];
+  // 在线仓库各栏折叠状态（栏 key 集合）：原仓库/我的仓库/
+  // 自定义订阅（sub:<链接>）各自独立，持久化，重启保留。
+  Set<String> _collapsedRepos = const {};
   static ModuleStore? _cachedIndex;
   ModuleStore? _index = _cachedIndex;
   String? _indexError;
@@ -99,6 +107,9 @@ class _ModulesPageState extends State<ModulesPage>
   final _selectedRepo = <String>{};
   String _busyLabel = '';
   var _revision = 0;
+  String _jaVersion = japaneseAsmrSectionVersion;
+  String? _jaUpdateVersion;
+  bool _jaUpdating = false;
   final _groupsScope = FocusScopeNode(
     debugLabel: 'modules-groups',
     traversalEdgeBehavior: TraversalEdgeBehavior.parentScope,
@@ -123,8 +134,15 @@ class _ModulesPageState extends State<ModulesPage>
   @override
   void initState() {
     super.initState();
+    // 清掉旧版假更新写入的分区版本号，分区版本以 APP 内置为准。
+    for (final id in ['manga-section', 'anime-section', 'asmr-section']) {
+      _store.preferences.remove('sectionVersion.$id');
+    }
     restrictedEnabled.addListener(_restrictedChanged);
+    _subscriptions = _loadSubscriptions();
+    _collapsedRepos = _loadCollapsedRepos();
     WidgetsBinding.instance.addPostFrameCallback((_) {
+      _loadAsmrVersion();
       _refresh();
       _restoreIndex();
       // 缓存已有内置条目就不再种子合并/联网拉清单；
@@ -270,6 +288,156 @@ class _ModulesPageState extends State<ModulesPage>
     }
   }
 
+  List<({String url, String name})> _loadSubscriptions() {
+    try {
+      final raw = _store.preferences.getString(_subscriptionsKey);
+      if (raw == null) return const [];
+      return [
+        for (final row in jsonDecode(raw) as List)
+          if (row is Map && row['url'] is String)
+            (
+              url: row['url'] as String,
+              name: row['name'] as String? ?? row['url'] as String,
+            ),
+      ];
+    } catch (_) {
+      return const [];
+    }
+  }
+
+  Set<String> _loadCollapsedRepos() {
+    try {
+      final raw = _store.preferences.getString(_collapsedReposKey);
+      if (raw == null) return const {};
+      return {
+        for (final key in jsonDecode(raw) as List)
+          if (key is String) key,
+      };
+    } catch (_) {
+      return const {};
+    }
+  }
+
+  // 点栏目标题收起/展开这一栏，状态立刻落盘。
+  void _toggleRepoCollapsed(String key) {
+    setState(() {
+      _collapsedRepos = {..._collapsedRepos};
+      if (!_collapsedRepos.remove(key)) _collapsedRepos.add(key);
+    });
+    _store.preferences.setString(
+      _collapsedReposKey,
+      jsonEncode(_collapsedRepos.toList()),
+    );
+  }
+
+  void _saveSubscriptions() {
+    _store.preferences.setString(
+      _subscriptionsKey,
+      jsonEncode([
+        for (final sub in _subscriptions) {'url': sub.url, 'name': sub.name},
+      ]),
+    );
+  }
+
+  void _saveIndexCache(List<ModuleIndexEntry> entries) {
+    _store.preferences.setString(
+      _indexCacheKey,
+      jsonEncode([for (final e in entries) e.toJson()]),
+    );
+  }
+
+  // 导入自定义订阅链接：拉模块列表（format1 索引等），保存订阅，
+  // 条目合并进在线仓库，在「我的仓库」下面单独一栏显示。
+  Future<void> _addSubscription() async {
+    final address = await showDialog<String>(
+      context: context,
+      builder: (_) => const _AddressDialog(
+        title: '导入自定义订阅',
+        hint: 'https://…/index.json',
+        action: '导入',
+      ),
+    );
+    if (address == null || address.trim().isEmpty || !mounted) return;
+    var url = address.trim();
+    if (!url.contains('://')) url = 'https://$url';
+    if (_subscriptions.any((sub) => sub.url == url)) {
+      _show(tr('这个订阅已经导入过了'));
+      return;
+    }
+    setState(() => _indexLoading = true);
+    try {
+      final fetched = await fetchCustomSubscription(url);
+      if (!mounted) return;
+      final entries = [
+        for (final e in _index?.entries ?? const <ModuleIndexEntry>[])
+          if (e.subscription != url) e,
+        ...fetched.entries,
+      ];
+      _cachedIndex = ModuleStore(entries, warning: _index?.warning ?? '');
+      _saveIndexCache(entries);
+      setState(() {
+        _subscriptions = [..._subscriptions, (url: url, name: fetched.name)];
+        _index = _cachedIndex;
+        _indexError = null;
+      });
+      _saveSubscriptions();
+      _show(
+        tr('已导入订阅「{0}」，共 {1} 个模块', [fetched.name, fetched.entries.length]),
+        kind: NoticeKind.success,
+      );
+    } catch (failure) {
+      _show(tr('导入订阅失败：{0}', [failure]), kind: NoticeKind.error);
+    } finally {
+      if (mounted) setState(() => _indexLoading = false);
+    }
+  }
+
+  // 删除自己导入的订阅：订阅记录和它那一栏的条目一起清掉，
+  // 已安装的模块不受影响。
+  Future<void> _deleteSubscription(({String url, String name}) sub) async {
+    final accepted = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: Text(tr('删除订阅「{0}」？', [sub.name])),
+        content: Text(tr('在线仓库里这一栏会移除，已安装的模块不受影响。')),
+        actions: [
+          FocusRing(
+            radius: 20,
+            child: TextButton(
+              autofocus: true,
+              onPressed: () => Navigator.pop(context, false),
+              child: Text(tr('取消')),
+            ),
+          ),
+          FocusRing(
+            radius: 20,
+            child: FilledButton(
+              onPressed: () => Navigator.pop(context, true),
+              child: Text(tr('删除')),
+            ),
+          ),
+        ],
+      ),
+    );
+    if (accepted != true || !mounted) return;
+    final entries = [
+      for (final e in _index?.entries ?? const <ModuleIndexEntry>[])
+        if (e.subscription != sub.url) e,
+    ];
+    _cachedIndex = ModuleStore(entries, warning: _index?.warning ?? '');
+    _saveIndexCache(entries);
+    setState(() {
+      _subscriptions = [
+        for (final item in _subscriptions)
+          if (item.url != sub.url) item,
+      ];
+      _index = _cachedIndex;
+      _selectedRepo.removeWhere((key) => key.startsWith('${sub.url}|'));
+    });
+    _saveSubscriptions();
+    _show(tr('已删除订阅「{0}」', [sub.name]), kind: NoticeKind.success);
+  }
+
   // 首次进页面就要显示模块：先读上次存下的列表直接显示（冷启动也不空白），
   // 从没存过才自动加载一次；之后不再自动请求，点刷新才查更新。
   void _restoreIndex() {
@@ -299,9 +467,14 @@ class _ModulesPageState extends State<ModulesPage>
     if (mounted) setState(() {});
     try {
       // 原仓库和我的仓库共存：两边同时实时拉，一边失败另一边照常显示。
+      final subs = _subscriptions;
       final results = await Future.wait<Object?>([
         _repository.moduleIndex().then<Object?>((v) => v, onError: (e) => e),
         fetchMnyydsModuleIndex().then<Object?>((v) => v, onError: (e) => e),
+        for (final sub in subs)
+          fetchCustomSubscription(
+            sub.url,
+          ).then<Object?>((v) => v, onError: (e) => e),
       ]);
       final warnings = <String>[];
       final entries = <ModuleIndexEntry>[];
@@ -315,6 +488,21 @@ class _ModulesPageState extends State<ModulesPage>
         entries.addAll(mine);
       } else {
         warnings.add(tr('我的仓库刷新失败：{0}', [results[1]]));
+      }
+      // 自定义订阅逐个刷新：哪个失败保留它上次的条目，不整栏消失。
+      for (var i = 0; i < subs.length; i++) {
+        final result = results[2 + i];
+        if (result
+            case final ({String name, List<ModuleIndexEntry> entries})
+                fetched) {
+          entries.addAll(fetched.entries);
+        } else {
+          warnings.add(tr('订阅「{0}」刷新失败：{1}', [subs[i].name, result]));
+          entries.addAll([
+            for (final e in _index?.entries ?? const <ModuleIndexEntry>[])
+              if (e.subscription == subs[i].url) e,
+          ]);
+        }
       }
       if (entries.isEmpty && warnings.isNotEmpty) {
         throw Exception(warnings.join(tr('；')));
@@ -379,9 +567,32 @@ class _ModulesPageState extends State<ModulesPage>
   Future<void> _installIndexed(ModuleIndexEntry entry) =>
       _run(() async => _install(await prepareIndexEntry(_repository, entry)));
 
+  Future<void> _loadAsmrVersion() async {
+    final ja = await JapaneseAsmrModuleConfig.current();
+    if (mounted) setState(() => _jaVersion = ja.version);
+  }
+
+  Future<void> _updateJapaneseAsmrModule() async {
+    if (_jaUpdateVersion == null || _jaUpdating || _busy) return;
+    setState(() => _jaUpdating = true);
+    try {
+      final version = await downloadJapaneseAsmrModuleUpdate();
+      if (!mounted) return;
+      setState(() {
+        _jaVersion = version;
+        _jaUpdateVersion = null;
+      });
+      _show(tr('ASMR 已更新到 {0}', [version]), kind: NoticeKind.success);
+    } catch (failure) {
+      _show(tr('ASMR 更新失败：{0}', [failure]), kind: NoticeKind.error);
+    } finally {
+      if (mounted) setState(() => _jaUpdating = false);
+    }
+  }
+
   // 内置区右上角刷新：实时拉上游红果最新版，比已装新才
   // 更新（手动确认），已是最新只提示不重装；漫画/动漫分区（内置分区，
-  // 非模块）查上游 Breeze / Han1meViewer 最新版，有新版提示手动更新。
+  // 非模块）查上游 Breeze / Han1meViewer 最新版，有新版只提示，分区随 APP 更新。
   Future<void> _refreshBundled() async {
     if (_indexLoading || _busy) return;
     _indexLoading = true;
@@ -421,13 +632,13 @@ class _ModulesPageState extends State<ModulesPage>
         await _installIndexed(entry);
         if (!mounted) return;
       }
-      // 漫画分区源检查更新：上游有新版只提示，手动更新随 APP。
+      // 漫画分区源检查更新：上游有新版只提示，分区随 APP 更新。
       try {
         final mangaLatest = await fetchMangaSectionLatestVersion();
         if (!mounted) return;
         if (isNewerModuleVersion(mangaLatest, mangaSectionVersion)) {
           latest.add(
-            tr('禁漫天堂上游有新版 {0}（当前 {1}），请手动更新', [
+            tr('禁漫天堂上游有新版 {0}（当前 {1}），分区随 APP 更新', [
               mangaLatest,
               mangaSectionVersion,
             ]),
@@ -438,13 +649,13 @@ class _ModulesPageState extends State<ModulesPage>
       } catch (_) {
         latest.add(tr('禁漫天堂检查更新失败'));
       }
-      // 动漫分区源检查更新：上游有新版只提示，手动更新随 APP。
+      // 动漫分区源检查更新：上游有新版只提示，分区随 APP 更新。
       try {
         final animeLatest = await fetchAnimeSectionLatestVersion();
         if (!mounted) return;
         if (isNewerModuleVersion(animeLatest, animeSectionVersion)) {
           latest.add(
-            tr('Hanime1 上游有新版 {0}（当前 {1}），请手动更新', [
+            tr('Hanime1 上游有新版 {0}（当前 {1}），分区随 APP 更新', [
               animeLatest,
               animeSectionVersion,
             ]),
@@ -454,6 +665,28 @@ class _ModulesPageState extends State<ModulesPage>
         }
       } catch (_) {
         latest.add(tr('Hanime1 检查更新失败'));
+      }
+      try {
+        final installed = (await JapaneseAsmrModuleConfig.current()).version;
+        final latestVersion = await fetchJapaneseAsmrModuleLatestVersion();
+        if (!mounted) return;
+        if (isNewerModuleVersion(latestVersion, installed)) {
+          setState(() {
+            _jaVersion = installed;
+            _jaUpdateVersion = latestVersion;
+          });
+          latest.add(
+            tr('ASMR 有新版 {0}（当前 {1}），点卡片「更新」下载', [latestVersion, installed]),
+          );
+        } else {
+          setState(() {
+            _jaVersion = installed;
+            _jaUpdateVersion = null;
+          });
+          latest.add(tr('ASMR 已是最新版 {0}', [installed]));
+        }
+      } catch (_) {
+        // 仓库未建/拉不到不刷屏，内置模块照常可用。
       }
       if (latest.isNotEmpty) _show(latest.join('；'));
     } catch (failure) {
@@ -1034,8 +1267,57 @@ class _ModulesPageState extends State<ModulesPage>
   // 分组标题：标题与仓库名各自 Flexible 省略、基线对齐，底下垫
   // 一层半透明底色——滚动到页签栏下方时不与页签指示线/背景图
   // 文字叠影重叠（真机截图「我的仓库模块 Mnyyds」叠字）。
-  Widget _sectionTitle(String title, String owner) {
+  // [onToggle] 非空时整条标题可点收起/展开这一栏，右侧箭头
+  // 指方向、[count] 显示栏内模块数（收起时也知道里面有多少）。
+  Widget _sectionTitle(
+    String title,
+    String owner, {
+    VoidCallback? onDelete,
+    int? count,
+    bool collapsed = false,
+    VoidCallback? onToggle,
+  }) {
     final theme = Theme.of(context);
+    final row = Row(
+      spacing: 8,
+      crossAxisAlignment: CrossAxisAlignment.baseline,
+      textBaseline: TextBaseline.alphabetic,
+      children: [
+        Flexible(
+          child: Text(
+            title,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: theme.textTheme.titleMedium?.copyWith(
+              fontWeight: FontWeight.w700,
+            ),
+          ),
+        ),
+        Flexible(
+          child: Text(
+            count == null ? owner : '$owner · ${tr('{0} 个', [count])}',
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: theme.textTheme.bodySmall?.copyWith(
+              color: theme.colorScheme.onSurfaceVariant,
+            ),
+          ),
+        ),
+        if (onDelete != null)
+          IconButton(
+            icon: const Icon(Icons.delete_outline_rounded, size: 20),
+            tooltip: tr('删除订阅'),
+            visualDensity: VisualDensity.compact,
+            onPressed: onDelete,
+          ),
+        if (onToggle != null)
+          Icon(
+            collapsed ? Icons.chevron_right_rounded : Icons.expand_more_rounded,
+            size: 22,
+            color: theme.colorScheme.onSurfaceVariant,
+          ),
+      ],
+    );
     return Padding(
       padding: const EdgeInsets.only(top: 6, bottom: 2),
       child: DecoratedBox(
@@ -1045,36 +1327,25 @@ class _ModulesPageState extends State<ModulesPage>
           ),
           borderRadius: BorderRadius.circular(10),
         ),
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-          child: Row(
-            spacing: 8,
-            crossAxisAlignment: CrossAxisAlignment.baseline,
-            textBaseline: TextBaseline.alphabetic,
-            children: [
-              Flexible(
-                child: Text(
-                  title,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: theme.textTheme.titleMedium?.copyWith(
-                    fontWeight: FontWeight.w700,
+        child: onToggle == null
+            ? Padding(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 10,
+                  vertical: 6,
+                ),
+                child: row,
+              )
+            : InkWell(
+                borderRadius: BorderRadius.circular(10),
+                onTap: onToggle,
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 10,
+                    vertical: 6,
                   ),
+                  child: row,
                 ),
               ),
-              Flexible(
-                child: Text(
-                  owner,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: theme.textTheme.bodySmall?.copyWith(
-                    color: theme.colorScheme.onSurfaceVariant,
-                  ),
-                ),
-              ),
-            ],
-          ),
-        ),
       ),
     );
   }
@@ -1101,7 +1372,7 @@ class _ModulesPageState extends State<ModulesPage>
       }
       // mh18 / Hanime1 模块已撤出内置：漫画、动漫是内置分区，不是模块。
       if (bundled && (entry.id == 'hanime1' || entry.id == 'mh18')) continue;
-      final key = '${entry.owner}|${entry.id}';
+      final key = '${entry.subscription}|${entry.owner}|${entry.id}';
       final current = byOwnerId[key];
       if (current == null ||
           isNewerModuleVersion(entry.version, current.version)) {
@@ -1179,12 +1450,96 @@ class _ModulesPageState extends State<ModulesPage>
               enabled: enabled,
             ),
           ),
+        if (restrictedEnabled.value)
+          (
+            _jaUpdateVersion != null
+                ? 0
+                : (_store.asmrSectionInstalled ? 2 : 1),
+            _bundledSectionCard(
+              name: 'ASMR',
+              version: _jaVersion,
+              id: 'japaneseasmr-section',
+              source: japaneseAsmrSectionSource,
+              // 只导入 ASMR 分区：随 ASMR 分区安装状态，不单独进其他分区。
+              installed: _store.asmrSectionInstalled,
+              setInstalled: _store.setAsmrSectionInstalled,
+              enabled: enabled && !_jaUpdating,
+              description: tr('ASMR 音频分区，源 JapaneseASMR；安装后在左上角分区切换里出现。'),
+              updateVersion: _jaUpdateVersion,
+              updating: _jaUpdating,
+              onUpdate: _updateJapaneseAsmrModule,
+            ),
+          ),
       ],
     ];
+    // 在线仓库一栏（原仓库/我的仓库/自定义订阅共用）：点标题
+    // 收起/展开，收起只剩标题一行。原版只有原仓库+我的仓库
+    // 两栏不折叠；加了自定义订阅、超过两栏后各栏才可自定义
+    // 折起，删到只剩两栏自动展开，不会卡在收起没入口。
+    List<Widget> repoSection(
+      int columns,
+      String key,
+      String title,
+      String owner,
+      List<ModuleIndexEntry> sectionEntries, {
+      VoidCallback? onDelete,
+    }) {
+      final foldable = _subscriptions.isNotEmpty;
+      final collapsed = foldable && _collapsedRepos.contains(key);
+      return _rowItems(
+        columns,
+        [
+          _sectionTitle(
+            title,
+            owner,
+            count: sectionEntries.length,
+            collapsed: collapsed,
+            onToggle: foldable ? () => _toggleRepoCollapsed(key) : null,
+            onDelete: onDelete,
+          ),
+        ],
+        [
+          if (!collapsed)
+            for (final entry in sectionEntries)
+              _IndexCard(
+                entry: entry,
+                records: missing[canonicalModuleId(entry.id)],
+                installedVersion:
+                    installedVersions[canonicalModuleId(entry.id)],
+                onInstall: enabled ? () => _installIndexed(entry) : null,
+                selecting: _selectingRepo,
+                selected: _selectedRepo.contains(
+                  '${entry.subscription}|${entry.owner}/${entry.id}',
+                ),
+                onToggleSelect: () => setState(() {
+                  final selectKey =
+                      '${entry.subscription}|${entry.owner}/${entry.id}';
+                  if (!_selectedRepo.remove(selectKey)) {
+                    _selectedRepo.add(selectKey);
+                  }
+                }),
+              ),
+        ],
+        trailing: 12,
+      );
+    }
+
     return ValueListenableBuilder<int>(
       valueListenable: moduleColumns,
       builder: (context, columns, _) => _list([
         if (warning.isNotEmpty) _Note(warning),
+        if (!bundled)
+          SettingsCard(
+            children: [
+              SettingsTile(
+                icon: Icons.rss_feed_rounded,
+                title: tr('导入自定义订阅'),
+                subtitle: tr('粘贴订阅链接，模块列表显示在「我的仓库」下面'),
+                enabled: enabled && !_indexLoading,
+                onTap: enabled && !_indexLoading ? _addSubscription : null,
+              ),
+            ],
+          ),
         if (!bundled && uninstalled.isNotEmpty)
           SettingsCard(
             children: [
@@ -1222,7 +1577,7 @@ class _ModulesPageState extends State<ModulesPage>
                               ..clear()
                               ..addAll([
                                 for (final e in uninstalled)
-                                  '${e.owner}/${e.id}',
+                                  '${e.subscription}|${e.owner}/${e.id}',
                               ]);
                           }
                         }),
@@ -1246,7 +1601,7 @@ class _ModulesPageState extends State<ModulesPage>
                             ? () => _installSelected([
                                 for (final e in uninstalled)
                                   if (_selectedRepo.contains(
-                                    '${e.owner}/${e.id}',
+                                    '${e.subscription}|${e.owner}/${e.id}',
                                   ))
                                     e,
                               ])
@@ -1285,61 +1640,37 @@ class _ModulesPageState extends State<ModulesPage>
               if (card.$1 == 2) card.$2,
           ])
         else ...[
-          // 原仓库在上面，我的仓库在下面单独标注。
-          ..._rowItems(
+          // 原仓库在上面，我的仓库在下面单独标注；自定义订阅
+          // 在我的仓库下面新的一栏，多个订阅各一栏，栏目标题
+          // 带删除（删订阅清这一栏，已装模块不受影响）。
+          ...repoSection(
             columns,
-            [_sectionTitle(tr('原仓库模块'), tr('guoapp-modules'))],
+            'original',
+            tr('原仓库模块'),
+            tr('guoapp-modules'),
             [
               for (final entry in entries)
-                if (entry.owner.isEmpty)
-                  _IndexCard(
-                    entry: entry,
-                    records: missing[canonicalModuleId(entry.id)],
-                    installedVersion:
-                        installedVersions[canonicalModuleId(entry.id)],
-                    onInstall: enabled ? () => _installIndexed(entry) : null,
-                    selecting: _selectingRepo,
-                    selected: _selectedRepo.contains(
-                      '${entry.owner}/${entry.id}',
-                    ),
-                    onToggleSelect: () => setState(() {
-                      final key = '${entry.owner}/${entry.id}';
-                      if (!_selectedRepo.remove(key)) _selectedRepo.add(key);
-                    }),
-                  ),
+                if (entry.owner.isEmpty && entry.subscription.isEmpty) entry,
             ],
-            trailing: 12,
           ),
-          ..._rowItems(
-            columns,
-            [_sectionTitle(tr('我的仓库模块'), tr('Mnyyds'))],
-            [
+          ...repoSection(columns, 'mine', tr('我的仓库模块'), tr('Mnyyds'), [
+            for (final entry in entries)
+              if (entry.owner == 'Mnyyds' && entry.subscription.isEmpty) entry,
+          ]),
+          for (final sub in _subscriptions)
+            ...repoSection(columns, 'sub:${sub.url}', sub.name, tr('自定义订阅'), [
               for (final entry in entries)
-                if (entry.owner == 'Mnyyds')
-                  _IndexCard(
-                    entry: entry,
-                    records: missing[canonicalModuleId(entry.id)],
-                    installedVersion:
-                        installedVersions[canonicalModuleId(entry.id)],
-                    onInstall: enabled ? () => _installIndexed(entry) : null,
-                    selecting: _selectingRepo,
-                    selected: _selectedRepo.contains(
-                      '${entry.owner}/${entry.id}',
-                    ),
-                    onToggleSelect: () => setState(() {
-                      final key = '${entry.owner}/${entry.id}';
-                      if (!_selectedRepo.remove(key)) _selectedRepo.add(key);
-                    }),
-                  ),
-            ],
-          ),
+                if (entry.subscription == sub.url) entry,
+            ], onDelete: enabled ? () => _deleteSubscription(sub) : null),
         ],
       ]),
     );
   }
 
-  // 漫画/动漫分区卡：内置分区源（非模块），与红果并列，右上角
-  // 刷新检查上游更新，有新版手动更新。
+  // 漫画/动漫/ASMR 分区卡：内置分区源，与红果并列，右上角
+  // 刷新检查更新。漫画/动漫有新版只提示（随 APP 更新）；
+  // ASMR 传 updateVersion 时多一个「更新」按钮，真下载替换
+  // 模块文件。卸载只关分区、不删已下载的模块文件。
   Widget _bundledSectionCard({
     required String name,
     required String version,
@@ -1348,6 +1679,10 @@ class _ModulesPageState extends State<ModulesPage>
     required bool installed,
     required Future<void> Function(bool) setInstalled,
     required bool enabled,
+    String? description,
+    String? updateVersion,
+    bool updating = false,
+    VoidCallback? onUpdate,
   }) => _ModuleCard(
     name: name,
     adult: true,
@@ -1361,15 +1696,26 @@ class _ModulesPageState extends State<ModulesPage>
           fontSize: 12,
         ),
       ),
-      Text(tr('短剧 / 漫画 / 动漫三分区之一，源已内置；点右上角刷新检查更新。')),
+      Text(description ?? tr('短剧 / 漫画 / 动漫三分区之一，源已内置；点右上角刷新检查更新。')),
     ],
     actions: [
+      // 「更新」只在检查更新真查到新版时出现。
+      if (updateVersion != null)
+        FocusRing(
+          radius: 20,
+          child: FilledButton.tonalIcon(
+            style: _cardButton(Theme.of(context).colorScheme, primary: true),
+            onPressed: enabled ? onUpdate : null,
+            icon: const Icon(Icons.cloud_upload_outlined),
+            label: Text(tr(updating ? '更新中…' : '更新')),
+          ),
+        ),
       FocusRing(
         radius: 20,
         child: FilledButton.tonalIcon(
           style: _cardButton(
             Theme.of(context).colorScheme,
-            primary: !installed,
+            primary: !installed && updateVersion == null,
           ),
           onPressed: enabled
               ? () async {
@@ -3017,7 +3363,14 @@ class _ModuleMenu extends StatelessWidget {
 }
 
 class _AddressDialog extends StatefulWidget {
-  const _AddressDialog();
+  const _AddressDialog({
+    this.title = '从地址安装',
+    this.hint = 'https://…/module.zip',
+    this.action = '下一步',
+  });
+  final String title;
+  final String hint;
+  final String action;
 
   @override
   State<_AddressDialog> createState() => _AddressDialogState();
@@ -3036,12 +3389,12 @@ class _AddressDialogState extends State<_AddressDialog> {
 
   @override
   Widget build(BuildContext context) => AlertDialog(
-    title: Text(tr('从地址安装')),
+    title: Text(tr(widget.title)),
     content: FormTextField(
       controller: _controller,
       autofocus: true,
       url: true,
-      decoration: const InputDecoration(hintText: 'https://…/module.zip'),
+      decoration: InputDecoration(hintText: widget.hint),
       onSubmitted: (_) => _submit(),
     ),
     actions: [
@@ -3054,7 +3407,7 @@ class _AddressDialogState extends State<_AddressDialog> {
       ),
       FocusRing(
         radius: 20,
-        child: FilledButton(onPressed: _submit, child: Text(tr('下一步'))),
+        child: FilledButton(onPressed: _submit, child: Text(tr(widget.action))),
       ),
     ],
   );

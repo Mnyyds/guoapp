@@ -6,11 +6,13 @@ import 'package:flutter/services.dart';
 
 import '../../app_language.dart';
 import '../../drama_feed.dart';
+import '../../local_store.dart';
 import '../../models.dart';
 import '../app_scope.dart';
 import '../sections/section_switcher.dart';
 import '../theme/motion.dart';
 import 'drama_tile.dart';
+import 'cloudflare_verify.dart';
 import 'focus_ring.dart';
 import 'motion/motion_widgets.dart';
 
@@ -329,7 +331,7 @@ class _AutoLoadMoreState extends State<AutoLoadMore> {
     if (depth != 0 || metrics.axis != Axis.vertical) return false;
     _scrollable = context;
     final feed = widget.feed;
-    if (metrics.extentAfter < 900 && feed.canLoadMore && !_loadQueued) {
+    if (metrics.extentAfter < 1800 && feed.canLoadMore && !_loadQueued) {
       // 滚动中每帧都会走到这里：同帧只排一个回调，
       // 不堆积 postFrame 任务。
       _loadQueued = true;
@@ -361,8 +363,15 @@ class _AutoLoadMoreState extends State<AutoLoadMore> {
 }
 
 class FeedFooter extends StatelessWidget {
-  const FeedFooter({super.key, required this.feed});
+  const FeedFooter({
+    super.key,
+    required this.feed,
+    this.store,
+    this.source = '',
+  });
   final DramaFeed feed;
+  final LocalStore? store;
+  final String source;
 
   @override
   Widget build(BuildContext context) {
@@ -403,6 +412,15 @@ class FeedFooter extends StatelessWidget {
                         ),
                       ),
                       const SizedBox(width: 8),
+                      if (store case final store?)
+                        CloudflareVerifyButton(
+                          store: store,
+                          error: feed.error,
+                          source: source,
+                          retry: () => feed.errorIsRefresh || !feed.hasMore
+                              ? feed.reload(force: true)
+                              : feed.loadMore(),
+                        ),
                       FocusRing(
                         radius: 999,
                         child: TextButton(

@@ -33,9 +33,10 @@ import 'windows_data_migration.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
-  // 解码缓存扩容（2.0.91）：原 200 张/64MB 三分区共用，预热封面
-  // 很快被挤出导致滑回来重下。现 600 张/96MB，封面另有磁盘
-  // 字节缓存兜底，被挤出也只读盘解码不走网络。
+  // 解码缓存扩容（2.0.91）：原 200 张/64MB 多分区共用，预热封面
+  // 很快被挤出导致滑回来重下。现 1200 张/192MB 四分区共用，
+  // 各分区预热均限并发/限量不互相挤爆；漫画/动漫另有磁盘字节
+  // 缓存兜底，被挤出也只读盘解码不走网络。
   PaintingBinding.instance.imageCache.maximumSizeBytes = 192 << 20;
   PaintingBinding.instance.imageCache.maximumSize = 1200;
   if (Platform.isMacOS || Platform.isLinux) {
@@ -239,8 +240,8 @@ class _AppBootstrapState extends State<AppBootstrap>
         preferences,
         LocalFiles(Directory(path.join(support.path, 'store'))),
       );
-      // 动漫/漫画不做开机预加载：没进的模块不拉数据不下封面，
-      // 不耗订阅流量。进分区时靠本地缓存秒显+当场刷新。
+      // 四分区首屏封面在进主页后由 AppShell 错峰预加载
+      // （_scheduleSectionPreload），启动动画期间不抢帧。
       await repository.initialize(
         supportDirectory: support,
         cacheDirectory: cache,

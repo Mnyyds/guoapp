@@ -18,6 +18,7 @@ import '../player/playback_handle.dart';
 import '../player/playback_page.dart';
 import '../shell/app_shell.dart';
 import '../widgets/choice_panel.dart';
+import '../widgets/cloudflare_verify.dart';
 
 import '../widgets/cover_backdrop.dart';
 import '../widgets/cover_image.dart';
@@ -1832,6 +1833,14 @@ class _DetailPageState extends State<DetailPage>
       icon: Icons.error_outline_rounded,
       action: unavailable ? null : tr('重试'),
       onAction: unavailable ? null : details.load,
+      secondary: unavailable
+          ? null
+          : CloudflareVerifyButton(
+              store: widget.store,
+              error: details.error ?? '',
+              source: details.drama.source,
+              retry: () async => details.load(),
+            ),
       autofocus: autofocus,
     );
   }

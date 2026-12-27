@@ -12,6 +12,7 @@ class StatusView extends StatelessWidget {
     this.icon = Icons.movie_filter_outlined,
     this.action,
     this.onAction,
+    this.secondary,
     this.autofocus = false,
   }) : loading = false;
 
@@ -21,6 +22,7 @@ class StatusView extends StatelessWidget {
       icon = null,
       action = null,
       onAction = null,
+      secondary = null,
       autofocus = false,
       loading = true;
 
@@ -29,6 +31,7 @@ class StatusView extends StatelessWidget {
   final IconData? icon;
   final String? action;
   final VoidCallback? onAction;
+  final Widget? secondary;
   final bool autofocus;
   final bool loading;
 
@@ -70,6 +73,10 @@ class StatusView extends StatelessWidget {
                   color: theme.colorScheme.onSurfaceVariant,
                 ),
               ),
+            ],
+            if (secondary case final secondary?) ...[
+              const SizedBox(height: 8),
+              secondary,
             ],
             if (action case final action?) ...[
               const SizedBox(height: 24),

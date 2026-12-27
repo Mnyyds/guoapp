@@ -867,20 +867,21 @@ const englishTexts = <String, String>{
   '无法读取已安装模块，尚未写出备份文件：{0}':
       'Can\'t read installed modules; no backup file was written: {0}',
   '备份已保存': 'Backup saved',
+  '备份分区收藏无效': 'The section favorites in this backup are invalid',
   '备份文件过大或无法读取': 'The backup file is too large or can\'t be read',
   '恢复备份？': 'Restore backup?',
   '包含 {0} 个用户、{1} 个模块。': 'Contains {0} users and {1} modules. ',
   '包含 {0} 个用户。': 'Contains {0} users. ',
-  '将替换本机的用户、追剧、观看记录、偏好设置和站源开关；已下载视频保留。':
-      'This replaces the users, follows, watch history, preferences and source switches on this device; downloaded videos are kept. ',
+  '将替换本机的用户、追剧、观看记录、四分区收藏与历史、偏好设置和站源开关；已下载视频保留。':
+      'This replaces the users, follows, watch history, favorites and history in all four sections, preferences and source switches on this device; downloaded videos are kept. ',
   '恢复后使用备份内的管理员密码登录，并可选择安装本机缺少的模块。':
       'After restoring, sign in with the admin password from the backup, and optionally install modules missing on this device.',
   '恢复后使用备份内的管理员密码登录。':
       'After restoring, sign in with the admin password from the backup.',
   '恢复': 'Restore',
   '从备份恢复用户与记录？': 'Restore users and records from backup?',
-  '将使用这份备份替换损坏的用户配置、追剧、观看记录和偏好设置；已下载视频保留。建议先导出原始配置。':
-      'This backup will replace the corrupted user profiles, follows, watch history and preferences; downloaded videos are kept. Exporting the original settings first is recommended.',
+  '将使用这份备份替换损坏的用户配置、追剧、观看记录、四分区收藏与历史和偏好设置；已下载视频保留。建议先导出原始配置。':
+      'This backup will replace the corrupted user profiles, follows, watch history, favorites and history in all four sections, and preferences; downloaded videos are kept. Exporting the original settings first is recommended.',
   '继续恢复': 'Continue restoring',
   '验证管理员': 'Verify admin',
   '原配置或备份中的管理员密码': 'Admin password from the original settings or the backup',

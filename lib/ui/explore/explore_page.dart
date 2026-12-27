@@ -21,6 +21,7 @@ import '../detail/detail_page.dart';
 import '../sections/section_switcher.dart';
 import '../widgets/bar_button.dart';
 import '../widgets/category_tabs.dart';
+import '../widgets/cloudflare_verify.dart';
 import '../widgets/choice_panel.dart';
 import '../widgets/drama_grid.dart';
 import '../widgets/follow_button.dart';
@@ -566,6 +567,12 @@ class ExplorePageState extends State<ExplorePage> {
         icon: Icons.cloud_off_rounded,
         action: tr('重试'),
         onAction: () => feed.reload(force: true),
+        secondary: CloudflareVerifyButton(
+          store: widget.store,
+          error: feed.error,
+          source: _explore?.source?.id ?? '',
+          retry: () => feed.reload(force: true),
+        ),
       );
     }
     return StatusView(
@@ -600,7 +607,9 @@ class ExplorePageState extends State<ExplorePage> {
             child: hero,
           );
     final scroll = CustomScrollView(
-      scrollCacheExtent: const ScrollCacheExtent.pixels(700),
+      // 800 与其他分区对齐：1200 时分类横滑邻页+上下多屏
+      // 封面一起解码，抢可见卡带宽与解码缓存。
+      scrollCacheExtent: const ScrollCacheExtent.pixels(800),
       controller: controller,
       dragStartBehavior: AppScope.dragStartOf(context),
       physics: const AlwaysScrollableScrollPhysics(),
@@ -644,7 +653,13 @@ class ExplorePageState extends State<ExplorePage> {
             inset,
             television ? 27 : 16 + MediaQuery.paddingOf(context).bottom,
           ),
-          sliver: SliverToBoxAdapter(child: FeedFooter(feed: feed)),
+          sliver: SliverToBoxAdapter(
+            child: FeedFooter(
+              feed: feed,
+              store: widget.store,
+              source: explore.source?.id ?? '',
+            ),
+          ),
         ),
       ],
     );

@@ -252,8 +252,8 @@ class ExploreFeed extends ChangeNotifier {
     final tabs = this.tabs;
     final index = tabs.indexWhere((tab) => tab.id == _tab.id);
     if (index < 0) return;
-    // 首页预加载：左右各两个分类提前缓存，切过去直接显示。
-    for (final neighbor in [index - 2, index - 1, index + 1, index + 2]) {
+    // 首页预加载：左右各一个分类提前缓存，不抢当前页刷新资源。
+    for (final neighbor in [index - 1, index + 1]) {
       if (neighbor < 0 || neighbor >= tabs.length) continue;
       final tab = tabs[neighbor];
       if (_feeds.containsKey(tab.id)) continue;

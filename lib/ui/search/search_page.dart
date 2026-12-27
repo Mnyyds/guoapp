@@ -16,6 +16,7 @@ import '../detail/detail_page.dart';
 import '../theme/motion.dart';
 import '../widgets/app_switch.dart';
 import '../widgets/category_tabs.dart';
+import '../widgets/cloudflare_verify.dart';
 import '../widgets/choice_panel.dart';
 import '../widgets/drama_grid.dart';
 import '../widgets/follow_button.dart';
@@ -474,6 +475,12 @@ class _SearchPageState extends State<SearchPage> {
           icon: Icons.cloud_off_rounded,
           action: tr('重试'),
           onAction: () => results.reload(),
+          secondary: CloudflareVerifyButton(
+            store: widget.store,
+            error: results.error,
+            source: widget.source.id,
+            retry: () => results.reload(),
+          ),
         );
       }
       return StatusView(
@@ -520,7 +527,13 @@ class _SearchPageState extends State<SearchPage> {
                 inset,
                 television ? 27 : 16,
               ),
-              sliver: SliverToBoxAdapter(child: FeedFooter(feed: results)),
+              sliver: SliverToBoxAdapter(
+                child: FeedFooter(
+                  feed: results,
+                  store: widget.store,
+                  source: widget.source.id,
+                ),
+              ),
             ),
           ],
         ),

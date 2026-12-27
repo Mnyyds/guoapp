@@ -133,6 +133,10 @@ class ModuleIndexEntry {
     this.downloadUrl = '',
     this.adult = false,
     this.bundled = false,
+    this.subscription = '',
+    this.tag = '',
+    this.path = '',
+    this.checksums = const {},
   });
   factory ModuleIndexEntry.fromJson(Map<String, dynamic> json) =>
       ModuleIndexEntry(
@@ -145,6 +149,12 @@ class ModuleIndexEntry {
         downloadUrl: json['downloadUrl'] as String? ?? '',
         adult: json['adult'] == true,
         bundled: json['bundled'] == true,
+        subscription: json['subscription'] as String? ?? '',
+        tag: json['tag'] as String? ?? '',
+        path: json['path'] as String? ?? '',
+        checksums: (json['sha256'] as Map? ?? const {}).map(
+          (k, v) => MapEntry('$k', '$v'),
+        ),
       );
   Map<String, Object?> toJson() => {
     'id': id,
@@ -156,7 +166,27 @@ class ModuleIndexEntry {
     'downloadUrl': downloadUrl,
     'adult': adult,
     'bundled': bundled,
+    'subscription': subscription,
+    'tag': tag,
+    'path': path,
+    'sha256': checksums,
   };
+
+  ModuleIndexEntry copyWith({String? subscription}) => ModuleIndexEntry(
+    id: id,
+    name: name,
+    version: version,
+    description: description,
+    repo: repo,
+    owner: owner,
+    downloadUrl: downloadUrl,
+    adult: adult,
+    bundled: bundled,
+    subscription: subscription ?? this.subscription,
+    tag: tag,
+    path: path,
+    checksums: checksums,
+  );
   final String id;
   final String name;
   final String version;
@@ -167,6 +197,14 @@ class ModuleIndexEntry {
   final String downloadUrl;
   final bool adult;
   final bool bundled;
+  // 自定义订阅链接；'' = 原仓库/我的仓库/内置。删订阅时按此清条目，
+  // 在线仓库里每个订阅单独一栏显示。
+  final String subscription;
+  // 订阅 format1：模块在 repo 的 tag 下 path 子目录里
+  // （manifest.json + main.js），sha256 为两文件校验。
+  final String tag;
+  final String path;
+  final Map<String, String> checksums;
 }
 
 class ModuleStore {
@@ -209,8 +247,7 @@ bool isNewerModuleVersion(String latest, String installed) {
   // 数字段相同：后缀里带数字时比后缀数字（beta2 > beta1），
   // 纯渠道后缀（-DQ）或无后缀视为同版。
   List<int> suffixNumbers(String suffix) => [
-    for (final m in RegExp(r'\d+').allMatches(suffix))
-      int.parse(m.group(0)!),
+    for (final m in RegExp(r'\d+').allMatches(suffix)) int.parse(m.group(0)!),
   ];
   final a = suffixNumbers(next.$2);
   final b = suffixNumbers(current.$2);

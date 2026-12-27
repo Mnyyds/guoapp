@@ -219,7 +219,7 @@ func standardBrowserHeaders(headers fhttp.Header) http.Header {
 
 func (transport *huangguoBrowserTransport) RoundTrip(request *http.Request) (*http.Response, error) {
 	if !transport.matches(request) {
-		return transport.base.RoundTrip(request)
+		return transport.base.RoundTrip(applyVerifiedCookies(request))
 	}
 	if requiresPublicNetworkOnly(request.Context()) {
 		if _, hostErr := normalizeDynamicHost(request.URL.Hostname()); hostErr != nil {
@@ -235,6 +235,9 @@ func (transport *huangguoBrowserTransport) RoundTrip(request *http.Request) (*ht
 		return nil, err
 	}
 	upstream.Header = huangguoBrowserHeaders(request)
+	if merged := mergeVerifiedCookies(upstream.Header.Get("cookie"), request.URL.Hostname()); merged != "" {
+		upstream.Header["cookie"] = []string{merged}
+	}
 	upstream.Host = request.Host
 	upstream.ContentLength = request.ContentLength
 	upstream.GetBody = request.GetBody

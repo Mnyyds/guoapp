@@ -16,6 +16,7 @@ import 'local_snapshot.dart';
 import 'models.dart';
 import 'page_animation.dart';
 import 'playback_preferences.dart';
+import 'section_library.dart';
 import 'theme_color.dart';
 import 'webdav_sync_data.dart';
 
@@ -735,12 +736,14 @@ class LocalStore extends ChangeNotifier {
   bool get followSystemColor => _backupFlag('followSystemColor');
   ThemeColor get themeColor =>
       ThemeColor.byName(_settings['themeColor']) ?? ThemeColor.orange;
-  // 内置分区（漫画/动漫）：新装默认没有，去模块「内置」下载才有，
+  // 内置分区（漫画/动漫/ASMR）：新装默认没有，去模块「内置」下载才有，
   // 可卸载，卸载后分区消失。短剧分区靠内置红果模块。
   bool get mangaSectionInstalled =>
       preferences.getBool('section.manga.installed') ?? false;
   bool get animeSectionInstalled =>
       preferences.getBool('section.anime.installed') ?? false;
+  bool get asmrSectionInstalled =>
+      preferences.getBool('section.asmr.installed') ?? false;
   Future<void> setMangaSectionInstalled(bool value) async {
     await preferences.setBool('section.manga.installed', value);
     notifyListeners();
@@ -751,6 +754,14 @@ class LocalStore extends ChangeNotifier {
     notifyListeners();
   }
 
+  Future<void> setAsmrSectionInstalled(bool value) async {
+    await preferences.setBool('section.asmr.installed', value);
+    notifyListeners();
+  }
+
+  /// 手动过 Cloudflare 验证入口：打开=自动重试+手动验证按钮，
+  /// 关闭=只有自动重试，不显示手动入口。默认打开。
+  bool get manualVerify => preferences.getBool('manualVerify') ?? true;
   bool get desktopSidebar => preferences.getBool('desktopSidebar') ?? false;
   bool get sideBarExpanded => preferences.getBool('sideBarExpanded') ?? true;
   DockPreferences get dockPreferences =>
@@ -1117,6 +1128,10 @@ class LocalStore extends ChangeNotifier {
           if (usePreset) 'followSystemColor': false,
         }),
       );
+  Future<void> setManualVerify(bool value) => _queue(() async {
+    await preferences.setBool('manualVerify', value);
+    _notify();
+  });
   Future<void> setDesktopSidebar(bool value) => _queue(() async {
     await preferences.setBool('desktopSidebar', value);
     _notify();
@@ -1646,6 +1661,76 @@ class LocalStore extends ChangeNotifier {
     });
   }
 
+  /// 分区页面写完收藏/历史后调用，触发 WebDAV 自动同步（与短剧
+  /// 收藏一样防抖上传）。分区页面目前直接写 SharedPreferences、
+  /// 不经过这里时，同步靠启动/回前台/手动同步带上分区数据。
+  void sectionLibraryChanged() {
+    if (locked) return;
+    _notifySync(immediate: true);
+  }
+
+  /// 漫画/动漫/ASMR 收藏与历史：分区页面直接写 SharedPreferences，
+  /// 这里按原键读出（容错：坏数据按空处理，与分区页面一致）。
+  SectionLibrary _readSectionLibrary() {
+    Object? decode(String key) {
+      final raw = preferences.getString(key);
+      if (raw == null || raw.isEmpty) return null;
+      try {
+        return jsonDecode(raw);
+      } catch (_) {
+        return null;
+      }
+    }
+
+    final rawMeta = decode(sectionLibraryMetaKey);
+    return SectionLibrary(
+      lists: {
+        for (final spec in sectionListSpecs)
+          spec.metaKey: SectionLibrary.parseRows(
+            decode(spec.prefsKey),
+            maxItems: spec.maxItems,
+            strict: false,
+          ),
+      },
+      mangaProgress: SectionLibrary.parseProgress(
+        decode(mangaProgressPrefsKey),
+        strict: false,
+      ),
+      meta: {
+        for (final spec in sectionListSpecs)
+          if (rawMeta is Map)
+            if (SectionListMeta.fromJson(rawMeta[spec.metaKey], strict: false)
+                case final item when !item.isEmpty)
+              spec.metaKey: item,
+      },
+    );
+  }
+
+  Future<void> _writeSectionLibrary(SectionLibrary sections) async {
+    for (final spec in sectionListSpecs) {
+      await preferences.setString(
+        spec.prefsKey,
+        jsonEncode(sections.listOf(spec)),
+      );
+    }
+    await preferences.setString(
+      mangaProgressPrefsKey,
+      jsonEncode(sections.mangaProgress),
+    );
+    await _writeSectionMeta(sections);
+  }
+
+  Future<void> _writeSectionMeta(SectionLibrary sections) => preferences
+      .setString(sectionLibraryMetaKey, jsonEncode(sections.toJson()['meta']));
+
+  /// 导出/同步前补记分区收藏的时间戳与删除墓碑并落盘，
+  /// 这样 WebDAV 合并能保顺序、删除不会被云端复活。
+  Future<SectionLibrary> _reconciledSectionLibrary() async {
+    final sections = _readSectionLibrary().reconciled();
+    await _writeSectionMeta(sections);
+    return sections;
+  }
+
   Future<SyncSnapshot> exportSyncSnapshot() async {
     await _writes.catchError((Object _) {});
     if (locked) throw StateError(tr('当前用户已锁定，无法同步'));
@@ -1657,6 +1742,7 @@ class LocalStore extends ChangeNotifier {
       followStates: Map<String, FollowState>.of(_followStates),
       recentSearches: recentSearches,
       meta: _syncMeta,
+      sections: await _reconciledSectionLibrary(),
       updatedAt: DateTime.now(),
     );
   }
@@ -1701,6 +1787,11 @@ class LocalStore extends ChangeNotifier {
       ]);
       await _write(_userFile(_current, 'settings'), nextUserSettings);
       await _write(_userFile(_current, 'syncMeta'), prunedMeta.toJson());
+      // 旧版本云端文件没带分区数据（sections 为 null）：保留本机
+      // 漫画/动漫/ASMR 收藏与历史，不清空。
+      if (snapshot.sections case final sections?) {
+        await _writeSectionLibrary(sections);
+      }
       _followStates
         ..clear()
         ..addAll(states);
@@ -1895,6 +1986,9 @@ class LocalStore extends ChangeNotifier {
       'sourceOrder': sourceOrder,
       'modules': modules.where(validSourceId).toSet().toList(),
       'libraries': libraries,
+      // 漫画/动漫/ASMR 收藏与历史是全机一份（不分用户），放顶层；
+      // 短剧收藏/历史在上面 libraries 里按用户存。
+      'sections': (await _reconciledSectionLibrary()).toJson(),
     });
     if (utf8.encode(content).length > 8 * 1024 * 1024) {
       throw StateError(tr('备份超过 8 MiB 保存上限，请先整理记录；尚未写出备份文件'));
@@ -1968,6 +2062,10 @@ class LocalStore extends ChangeNotifier {
           modules.any((id) => id is! String || !validSourceId(id))) {
         throw FormatException(tr('备份模块列表无效'));
       }
+    }
+    // 旧备份没有 sections：不校验，恢复时保留本机分区数据。
+    if (data.containsKey('sections')) {
+      SectionLibrary.fromJson(data['sections'], strict: true);
     }
     final libraries = data['libraries'] as Map;
     for (final profile in profiles) {
@@ -2099,6 +2197,13 @@ class LocalStore extends ChangeNotifier {
       await files.replaceAll(contents);
     } catch (_) {
       throw StateError(tr('未能保存，原有记录已保留；请检查存储空间和权限后重试'));
+    }
+    // 分区收藏/历史在 SharedPreferences 里，文件替换成功后才写，
+    // 恢复失败时本机分区数据保持原样。旧备份没带 sections 则不动。
+    if (data.containsKey('sections')) {
+      await _writeSectionLibrary(
+        SectionLibrary.fromJson(data['sections'], strict: true)!,
+      );
     }
     await _removeLegacy();
     await _initialize();

@@ -275,6 +275,12 @@ abstract class AppRepository {
   }) async => [CatalogCategory.all];
   bool get supportsSourceManagement => false;
   Future<List<SourceModule>> modules() async => const [];
+
+  /// 手动过 Cloudflare 验证要打开的站点首页（模块 baseUrl）。
+  Future<String> moduleSiteUrl(String source) async => '';
+
+  /// 手动验证通过后回传 Cookie 给核心，模块请求自动带上。
+  Future<void> setVerifiedCookies(String url, String cookies) async {}
   Future<ModuleStore> moduleIndex() async =>
       throw AppFailure(tr('当前环境不支持模块商店'));
 
@@ -1195,6 +1201,21 @@ class NativeRepository extends AppRepository {
         SourceSite.fromJson(Map<String, dynamic>.from(row as Map)),
     ]);
     access?.sourcesChanged();
+  }
+
+  @override
+  Future<String> moduleSiteUrl(String source) async {
+    final result = await _call({'action': 'moduleSiteUrl', 'source': source});
+    return result['url'] as String? ?? '';
+  }
+
+  @override
+  Future<void> setVerifiedCookies(String url, String cookies) async {
+    await _call({
+      'action': 'setVerifiedCookies',
+      'url': url,
+      'message': cookies,
+    });
   }
 
   @override

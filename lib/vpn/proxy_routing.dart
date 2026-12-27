@@ -19,6 +19,7 @@ import '../resource_settings.dart';
 List<(String, String, String)> proxyModuleEntries() => [
   ('anime', '动漫', 'anime'),
   ('manga', '漫画', 'manga'),
+  ('asmr', 'ASMR', 'asmr'),
   for (final site in SourceSite.allValues) (site.id, site.name, site.groupId),
 ];
 

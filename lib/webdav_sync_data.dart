@@ -6,6 +6,7 @@ import 'app_language.dart';
 import 'catalog_sort.dart';
 import 'follow_state.dart';
 import 'models.dart';
+import 'section_library.dart';
 
 const webDavMaxSyncBytes = 8 * 1024 * 1024;
 const webDavMaxHistory = 300;
@@ -225,8 +226,8 @@ class SyncMeta {
     Set<String>? activeFavoriteIds,
     Set<String>? activeSearchKeys,
   }) {
-    final cutoff = (now ?? DateTime.now()).millisecondsSinceEpoch -
-        _tombstoneMaxAgeMs;
+    final cutoff =
+        (now ?? DateTime.now()).millisecondsSinceEpoch - _tombstoneMaxAgeMs;
     final keptFavUpdated = activeFavoriteIds == null
         ? Map<String, int>.of(favoriteUpdatedAt)
         : {
@@ -331,6 +332,7 @@ class SyncSnapshot {
     required this.followStates,
     this.recentSearches = const [],
     this.meta = const SyncMeta(),
+    this.sections,
     this.updatedAt,
   });
 
@@ -339,13 +341,14 @@ class SyncSnapshot {
   final Map<String, FollowState> followStates;
   final List<String> recentSearches;
   final SyncMeta meta;
+
+  /// 漫画/动漫/ASMR 收藏与历史。null 表示这份快照没带分区数据
+  /// （旧版本云端文件），应用时保留本机分区数据、不清空。
+  final SectionLibrary? sections;
   final DateTime? updatedAt;
 
-  static SyncSnapshot empty() => const SyncSnapshot(
-    history: [],
-    favorites: [],
-    followStates: {},
-  );
+  static SyncSnapshot empty() =>
+      const SyncSnapshot(history: [], favorites: [], followStates: {});
 
   String encode() {
     final favoriteIds = {for (final drama in favorites) drama.id};
@@ -364,6 +367,7 @@ class SyncSnapshot {
       },
       'recentSearches': recentSearches,
       'meta': meta.toJson(),
+      'sections': (sections ?? const SectionLibrary.empty()).toJson(),
     });
     if (utf8.encode(content).length > webDavMaxSyncBytes) {
       throw StateError(tr('同步数据超过 8 MiB 上限，请先整理记录'));
@@ -429,6 +433,7 @@ class SyncSnapshot {
       }
     }
     final meta = SyncMeta.fromJson(data['meta']);
+    final sections = SectionLibrary.fromJson(data['sections'], strict: true);
     final updatedAt = data['updatedAt'] is String
         ? DateTime.tryParse(data['updatedAt'] as String)
         : null;
@@ -438,6 +443,7 @@ class SyncSnapshot {
       followStates: followStates,
       recentSearches: recentSearches,
       meta: meta,
+      sections: sections,
       updatedAt: updatedAt,
     );
   }
@@ -659,18 +665,25 @@ SyncMergeResult mergeSyncSnapshots(
   ];
   final mergedSearchKeys = {for (final item in mergedSearchEntries) item.key};
 
-  final mergedMeta = SyncMeta(
-    favoriteUpdatedAt: mergedFavUpdated,
-    favoriteDeletedAt: mergedFavDeleted,
-    historyDeletedAt: historyDeletedAt,
-    historyClearedAt: clearedAt,
-    searchUpdatedAt: mergedSearchUpdated,
-    searchDeletedAt: searchDeletedAt,
-    searchClearedAt: searchClearedAt,
-  ).prune(
+  final mergedMeta =
+      SyncMeta(
+        favoriteUpdatedAt: mergedFavUpdated,
+        favoriteDeletedAt: mergedFavDeleted,
+        historyDeletedAt: historyDeletedAt,
+        historyClearedAt: clearedAt,
+        searchUpdatedAt: mergedSearchUpdated,
+        searchDeletedAt: searchDeletedAt,
+        searchClearedAt: searchClearedAt,
+      ).prune(
+        now: timestamp,
+        activeFavoriteIds: mergedFavoriteIds,
+        activeSearchKeys: mergedSearchKeys,
+      );
+
+  final mergedSections = mergeSectionLibraries(
+    local.sections ?? const SectionLibrary.empty(),
+    remote.sections ?? const SectionLibrary.empty(),
     now: timestamp,
-    activeFavoriteIds: mergedFavoriteIds,
-    activeSearchKeys: mergedSearchKeys,
   );
 
   final merged = SyncSnapshot(
@@ -679,6 +692,7 @@ SyncMergeResult mergeSyncSnapshots(
     followStates: mergedStates,
     recentSearches: mergedRecentSearches,
     meta: mergedMeta,
+    sections: mergedSections,
     updatedAt: timestamp,
   );
 
@@ -813,5 +827,6 @@ String _canonicalPayload(SyncSnapshot snapshot) {
     },
     'recentSearches': snapshot.recentSearches,
     'meta': snapshot.meta.toJson(),
+    'sections': (snapshot.sections ?? const SectionLibrary.empty()).toJson(),
   });
 }

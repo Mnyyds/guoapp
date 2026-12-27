@@ -10,7 +10,7 @@ import '../../restricted_mode.dart';
 import '../../switch_style.dart';
 
 /// 分区顺序：短剧 / 漫画 / 动漫。
-const sectionLabels = ['短剧', '漫画', '动漫'];
+const sectionLabels = ['短剧', '漫画', '动漫', 'ASMR'];
 
 /// 当前分区与切换回调，由 AppShell 注入。
 /// index 对应 [sectionLabels]：0 短剧、1 漫画、2 动漫。
@@ -67,6 +67,7 @@ class SectionArrow extends StatelessWidget {
       Icons.movie_outlined,
       Icons.menu_book_outlined,
       Icons.animation_outlined,
+      Icons.headphones_outlined,
     ];
     return ValueListenableBuilder<double>(
       valueListenable: navTransparency,

@@ -495,6 +495,10 @@ class MainActivity : FlutterActivity() {
             ExoSurfaceViewFactory.VIEW_TYPE,
             ExoSurfaceViewFactory { exoPlayer },
         )
+        flutterEngine.platformViewsController.registry.registerViewFactory(
+            JaVerifyWebViewFactory.VIEW_TYPE,
+            JaVerifyWebViewFactory(flutterEngine.dartExecutor.binaryMessenger),
+        )
         deviceChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "duanju/device")
             .also { channel ->
                 channel.setMethodCallHandler { call, result ->

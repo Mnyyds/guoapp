@@ -15,6 +15,7 @@ import '../detail/detail_page.dart';
 import '../downloads/downloads_page.dart';
 import '../history/history_page.dart';
 import '../modules/modules_page.dart';
+import '../sections/asmr_page.dart';
 import '../sections/section_page.dart';
 import '../shell/app_shell.dart';
 import '../settings/settings_page.dart';
@@ -35,7 +36,7 @@ class MinePage extends StatelessWidget {
     required this.onExitUp,
     this.section = 0,
   });
-  final int section; // 0短剧 1漫画 2动漫，最近观看各区独立
+  final int section; // 0短剧 1漫画 2动漫 3ASMR，最近观看各区独立
   final LocalStore store;
   final DownloadOverview downloads;
   final DownloadConverter converter;
@@ -163,7 +164,9 @@ class MinePage extends StatelessWidget {
           onAction: section == 0 ? () => _openHistory(context) : null,
         ),
         const SizedBox(height: 2),
-        if (section != 0)
+        if (section == 3)
+          AsmrRecentRow(store: store)
+        else if (section != 0)
           SectionRecentRow(store: store, anime: section == 2)
         else if (history.isEmpty)
           const Padding(
@@ -422,7 +425,10 @@ class _MineWideBody extends StatelessWidget {
           padding: split ? const EdgeInsets.only(left: 4) : sectionPadding,
         ),
         const SizedBox(height: 10),
-        page._historyGrid(context, layout.columns, desktop: desktop),
+        if (page.section == 3)
+          AsmrRecentRow(store: page.store)
+        else
+          page._historyGrid(context, layout.columns, desktop: desktop),
       ],
     );
     return ListView(

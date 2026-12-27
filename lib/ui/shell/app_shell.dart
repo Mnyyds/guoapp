@@ -25,6 +25,7 @@ import '../explore/source_actions.dart';
 import '../follow/follow_page.dart';
 import '../history/history_page.dart';
 import '../mine/mine_page.dart';
+import '../sections/asmr_page.dart';
 import '../sections/section_page.dart';
 import '../sections/section_switcher.dart';
 import '../player/docked_playback_bar.dart';
@@ -49,6 +50,7 @@ enum AppTab {
   ),
   follow('收藏', Icons.bookmark_border_rounded, Icons.bookmark_rounded),
   history('历史', Icons.history_rounded, Icons.history_rounded),
+  asmr('ASMR', Icons.headphones_outlined, Icons.headphones_rounded),
   mine('我的', Icons.person_outline_rounded, Icons.person_rounded);
 
   const AppTab(this._label, this.icon, this.selectedIcon);
@@ -114,10 +116,12 @@ class AppShellState extends State<AppShell>
   var _headerFocused = false;
   var _mangaSub = 0;
   var _animeSub = 0;
+  var _asmrSub = 0;
   AppTab? _lastSection;
   FocusNode? _lastFocus;
   Timer? _exitWindow;
   Timer? _startupTimer;
+  Timer? _sectionPreloadTimer;
   DownloadOverview? _downloads;
   DownloadConverter? _converter;
   MergeQueue? _merges;
@@ -142,6 +146,7 @@ class AppShellState extends State<AppShell>
     _sectionsInstalled = (
       widget.store.mangaSectionInstalled,
       widget.store.animeSectionInstalled,
+      widget.store.asmrSectionInstalled,
     );
     widget.store.addListener(_sectionsChanged);
     WidgetsBinding.instance.addObserver(this);
@@ -152,7 +157,12 @@ class AppShellState extends State<AppShell>
         await offerRestoredModules(context, widget.store);
       } catch (_) {}
       if (!mounted) return;
-      // 动漫/漫画不预加载：没进不耗流量，进分区当场加载。
+      // 进 App 后四分区首屏封面提前预加载（用户 2026-12-26 定，
+      // 取代旧「没进不预加载」）：错峰在后台把未访问分区页建好，
+      // 触发各自首屏数据+封面预热，切过去封面已就绪。错峰间隔
+      // 避免四分区同帧建页抢主线程造成卡顿；只预加载已安装且
+      // 限制级开启的分区，未开启不拉限制级内容。
+      _scheduleSectionPreload();
       _startupTimer = Timer(const Duration(seconds: 2), () {
         if (!mounted) return;
         unawaited(checkModuleUpdatesAtStartup(context, widget.store));
@@ -200,34 +210,78 @@ class AppShellState extends State<AppShell>
     }
   }
 
+  /// 错峰预建未访问分区：每 900ms 建一个（首个延后 1.2s 等
+  /// 首页首屏/启动动画过去），建页即触发该分区首屏加载与封面
+  /// 预热（漫画/动漫磁盘预热、ASMR precache、短剧 ExploreFeed）。
+  /// 已访问/当前分区跳过；限制级未开或分区未安装不预建。
+  void _scheduleSectionPreload() {
+    _sectionPreloadTimer?.cancel();
+    final pending = <AppTab>[
+      for (final tab in _sectionTabs)
+        if (!_visitedTabs.contains(tab) &&
+            switch (tab) {
+              AppTab.explore => widget.store.canBrowse,
+              AppTab.manga =>
+                restrictedEnabled.value && widget.store.mangaSectionInstalled,
+              AppTab.anime =>
+                restrictedEnabled.value && widget.store.animeSectionInstalled,
+              AppTab.asmr =>
+                restrictedEnabled.value && widget.store.asmrSectionInstalled,
+              _ => false,
+            })
+          tab,
+    ];
+    if (pending.isEmpty) return;
+    var index = 0;
+    void step() {
+      if (!mounted || index >= pending.length) return;
+      final tab = pending[index++];
+      if (!_visitedTabs.contains(tab)) {
+        setState(() => _visitedTabs.add(tab));
+      }
+      if (index < pending.length) {
+        _sectionPreloadTimer = Timer(const Duration(milliseconds: 900), step);
+      }
+    }
+
+    _sectionPreloadTimer = Timer(const Duration(milliseconds: 1200), step);
+  }
+
   void _restrictedChanged() {
     if (!mounted) return;
     // 关掉限制级时若正停在漫画/动漫，切回首页（红果）。
     if (!restrictedEnabled.value &&
-        (_tab == AppTab.manga || _tab == AppTab.anime)) {
+        (_tab == AppTab.manga || _tab == AppTab.anime || _tab == AppTab.asmr)) {
       _tab = AppTab.explore;
       _visitedTabs.add(_tab);
     }
     setState(() {});
+    if (restrictedEnabled.value) _scheduleSectionPreload();
   }
 
-  (bool, bool)? _sectionsInstalled;
+  (bool, bool, bool)? _sectionsInstalled;
 
   void _sectionsChanged() {
     if (!mounted) return;
     final now = (
       widget.store.mangaSectionInstalled,
       widget.store.animeSectionInstalled,
+      widget.store.asmrSectionInstalled,
     );
     if (now == _sectionsInstalled) return;
     _sectionsInstalled = now;
     // 当前分区被卸载：切回短剧首页。
     if ((_tab == AppTab.manga && !now.$1) ||
-        (_tab == AppTab.anime && !now.$2)) {
+        (_tab == AppTab.anime && !now.$2) ||
+        (_tab == AppTab.asmr && !now.$3)) {
       _tab = AppTab.explore;
       _visitedTabs.add(_tab);
     }
+    if (_lastSection == AppTab.asmr && !now.$3) {
+      _lastSection = AppTab.explore;
+    }
     setState(() {});
+    _scheduleSectionPreload();
   }
 
   void _mergeChanged() {
@@ -259,6 +313,7 @@ class AppShellState extends State<AppShell>
     _bars.dispose();
     _exitWindow?.cancel();
     _startupTimer?.cancel();
+    _sectionPreloadTimer?.cancel();
     _converter?.dispose();
     _merges?.dispose();
     _downloads?.dispose();
@@ -274,7 +329,7 @@ class AppShellState extends State<AppShell>
         AppTab.explore => widget.store.canBrowse,
         AppTab.hongguo => widget.store.canBrowse && !mergeFavorites.value,
         AppTab.anime => !widget.store.canBrowse,
-        AppTab.manga => false,
+        AppTab.manga || AppTab.asmr => false,
         AppTab.history =>
           widget.store.historyTab && !AppScope.of(context).television,
         AppTab.follow || AppTab.mine => true,
@@ -283,7 +338,12 @@ class AppShellState extends State<AppShell>
   ];
 
   /// 分区顺序：短剧 / 漫画 / 动漫。
-  static const _sectionTabs = [AppTab.explore, AppTab.manga, AppTab.anime];
+  static const _sectionTabs = [
+    AppTab.explore,
+    AppTab.manga,
+    AppTab.anime,
+    AppTab.asmr,
+  ];
 
   bool get _inSection => _sectionTabs.contains(_tab);
 
@@ -442,6 +502,7 @@ class AppShellState extends State<AppShell>
       onBackExit: () =>
           _select(widget.store.canBrowse ? AppTab.explore : AppTab.follow),
     ),
+    AppTab.asmr => AsmrPage(store: widget.store, subTab: _asmrSub),
     AppTab.hongguo => FollowPage(
       store: widget.store,
       updater: _followUpdater,
@@ -466,6 +527,8 @@ class AppShellState extends State<AppShell>
           ? 1
           : _lastSection == AppTab.anime
           ? 2
+          : _lastSection == AppTab.asmr
+          ? 3
           : 0,
       onExitUp: _tabFocus[AppTab.mine.index].requestFocus,
     ),
@@ -509,7 +572,7 @@ class AppShellState extends State<AppShell>
           for (final tab in AppTab.values)
             _sectionTabs.contains(tab)
                 ? _sectionTabs.indexOf(tab)
-                : 3 + tab.index,
+                : 4 + tab.index,
         ],
         children: [
           for (final tab in AppTab.values)
@@ -549,7 +612,7 @@ class AppShellState extends State<AppShell>
       child: ShellForeground(
         foreground: foreground,
         child: SectionScope(
-          current: _sectionTabs.indexOf(_tab).clamp(0, 2),
+          current: _sectionTabs.indexOf(_tab).clamp(0, 3),
           canBrowse: widget.store.canBrowse,
           // 分区按已下载动态生成：短剧恒有，漫画/动漫下载了才有；
           // 只有一个时左上角不显示切换按钮。
@@ -557,6 +620,7 @@ class AppShellState extends State<AppShell>
             0,
             if (widget.store.mangaSectionInstalled) 1,
             if (widget.store.animeSectionInstalled) 2,
+            if (widget.store.asmrSectionInstalled) 3,
           ],
           onSelected: (index) {
             final tab = _sectionTabs[index];
@@ -565,6 +629,9 @@ class AppShellState extends State<AppShell>
               return;
             }
             if (tab == AppTab.anime && !widget.store.animeSectionInstalled) {
+              return;
+            }
+            if (tab == AppTab.asmr && !widget.store.asmrSectionInstalled) {
               return;
             }
             if (tab == AppTab.explore && !widget.store.canBrowse) return;
@@ -634,6 +701,7 @@ class AppShellState extends State<AppShell>
                           AppTab.explore ||
                           AppTab.anime ||
                           AppTab.manga ||
+                          AppTab.asmr ||
                           AppTab.history => null,
                         };
                         if (event is KeyUpEvent ||
@@ -709,6 +777,52 @@ class AppShellState extends State<AppShell>
             Icons.bookmark_rounded,
             '收藏',
           ),
+          dest(
+            'nav-mine',
+            Icons.person_outline_rounded,
+            Icons.person_rounded,
+            '我的',
+          ),
+        ],
+      );
+    }
+    final inAsmr =
+        widget.store.asmrSectionInstalled &&
+        (_tab == AppTab.asmr ||
+            (_tab == AppTab.mine && _lastSection == AppTab.asmr));
+    if (inAsmr) {
+      final showHistory = widget.store.historyTab;
+      final mineIndex = showHistory ? 3 : 2;
+      final sub = (!showHistory && _asmrSub == 2) ? 0 : _asmrSub.clamp(0, 2);
+      return NavigationDock(
+        translation: _bars,
+        preferences: widget.store.dockPreferences,
+        selectedIndex: _tab == AppTab.mine ? mineIndex : sub,
+        onSelected: (index) {
+          if (index == mineIndex) return _tap(AppTab.mine);
+          setState(() => _asmrSub = index);
+          if (_tab != AppTab.asmr) _select(AppTab.asmr);
+        },
+        destinations: [
+          dest(
+            'nav-asmr',
+            Icons.headphones_outlined,
+            Icons.headphones_rounded,
+            'ASMR',
+          ),
+          dest(
+            'nav-asmr-fav',
+            Icons.bookmark_border_rounded,
+            Icons.bookmark_rounded,
+            '收藏',
+          ),
+          if (showHistory)
+            dest(
+              'nav-asmr-history',
+              Icons.history_rounded,
+              Icons.history_rounded,
+              '历史',
+            ),
           dest(
             'nav-mine',
             Icons.person_outline_rounded,
@@ -891,6 +1005,8 @@ class AppShellState extends State<AppShell>
               ),
             ),
             DockedPlaybackBar(store: widget.store, bottomInset: true),
+            AsmrDockedBar(store: widget.store, bottomInset: true),
+            AsmrDockedBar(store: widget.store, bottomInset: true),
           ],
         ),
       ),
@@ -1081,6 +1197,7 @@ class _PhoneBottomBar extends StatelessWidget {
           mainAxisSize: MainAxisSize.min,
           children: [
             DockedPlaybackBar(store: store),
+            AsmrDockedBar(store: store),
             AnimatedBuilder(
               animation: hidden,
               child: dock,

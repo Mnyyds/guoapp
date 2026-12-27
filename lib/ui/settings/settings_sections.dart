@@ -808,6 +808,13 @@ class SettingsSection extends StatelessWidget {
               enabled: editable,
               onTap: () => _editProxy(context, settings),
             ),
+          SwitchTile(
+            title: tr('手动验证'),
+            subtitle: tr('打开：自动重试+手动过验证入口；关闭：只有自动重试'),
+            value: store.manualVerify,
+            onChanged: (value) =>
+                saveSetting(context, () => store.setManualVerify(value)),
+          ),
           ValueTile<int>(
             title: tr('目录并发数'),
             subtitle: admin ? tr('同时请求站源目录与更新的连接数') : adminOnly,
@@ -1148,6 +1155,7 @@ class _SourceChecklistTile extends StatelessWidget {
   static List<(String, String)> get _entries => [
     ('anime', tr('动漫')),
     ('manga', tr('漫画')),
+    ('asmr', 'ASMR'),
     for (final site in SourceSite.allValues) (site.id, site.name),
   ];
 

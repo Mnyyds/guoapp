@@ -303,14 +303,22 @@ Widget _blurToggleButton(BuildContext context, LocalStore store) {
 Widget _maybeBlurCover(BuildContext context, Widget child) {
   if (!(CoverBlurScope.of(context)?.sectionBlurred ?? false)) return child;
   // 缓存模糊结果，滚动时不每帧重算模糊。
-  return RepaintBoundary(
-    child: ImageFiltered(
-      imageFilter: ui.ImageFilter.blur(
-        sigmaX: 10,
-        sigmaY: 10,
-        tileMode: ui.TileMode.clamp,
+  // ClipRect+SizedBox.expand 把模糊层严格裁到封面框：ImageFilter
+  // 模糊的绘制范围会向外扩约 sigma，动漫卡封面区本身没有裁剪
+  // （只有整卡 ClipRRect），不裁就会溢到下方标题区盖住首行字；
+  // 漫画卡外层已有 ClipRRect，这里再裁一层无副作用。
+  return ClipRect(
+    child: SizedBox.expand(
+      child: RepaintBoundary(
+        child: ImageFiltered(
+          imageFilter: ui.ImageFilter.blur(
+            sigmaX: 10,
+            sigmaY: 10,
+            tileMode: ui.TileMode.clamp,
+          ),
+          child: child,
+        ),
       ),
-      child: child,
     ),
   );
 }
@@ -406,6 +414,7 @@ Future<void> _saveReadProgress(
     'manga_history',
     jsonEncode([comic, ...hist].take(60).map((e) => e.toJson()).toList()),
   );
+  store.sectionLibraryChanged();
 }
 
 const _mangaMirrors = [
@@ -674,6 +683,8 @@ final _coverWarmQueue = <String>[];
 final _coverWarmQueued = <String>{};
 int _coverWarmRunning = 0;
 
+bool _mangaCoverPruned = false;
+
 Future<Directory> _coverCacheDir() async {
   final cached = _coverCacheDirCache;
   if (cached != null) return cached;
@@ -683,13 +694,21 @@ Future<Directory> _coverCacheDir() async {
   final dir = Directory('${base.path}/covers/manga_covers');
   if (!await dir.exists()) await dir.create(recursive: true);
   _coverCacheDirCache = dir;
-  _indexCoverDir(dir, _coverDiskIndex);
+  await _indexCoverDir(dir, _coverDiskIndex);
+  if (!_mangaCoverPruned) {
+    _mangaCoverPruned = true;
+    // 漫画磁盘封面此前无上限（动漫有 256MB 修剪）：长期只涨不删，
+    // 目录越大启动索引越慢。同动漫标准后台修剪。
+    unawaited(_pruneCoverDisk(dir, _coverDiskIndex));
+  }
   return dir;
 }
 
-void _indexCoverDir(Directory dir, Set<String> index) {
+/// 异步建索引：此前 listSync 在主 isolate 同步扫全目录，
+/// 首帧前 await 的 250ms 超时也打不断同步扫描，封面越多越卡启动。
+Future<void> _indexCoverDir(Directory dir, Set<String> index) async {
   try {
-    for (final e in dir.listSync()) {
+    await for (final e in dir.list()) {
       if (e is File) index.add(e.path.split('/').last);
     }
   } catch (_) {}
@@ -709,7 +728,7 @@ Future<void> initSectionCoverCache() async {
     ]) {
       final legacy = Directory('${legacyBase.path}/$name');
       if (!await legacy.exists()) continue;
-      for (final e in legacy.listSync()) {
+      await for (final e in legacy.list()) {
         if (e is! File) continue;
         final fileName = e.path.split('/').last;
         if (index.contains(fileName)) continue;
@@ -816,8 +835,7 @@ Future<(Uint8List, String?)?> _downloadReaderBytes(
       final started = DateTime.now();
       await for (final chunk in resp.timeout(const Duration(seconds: 10))) {
         builder.add(chunk);
-        if (DateTime.now().difference(started) >
-            const Duration(seconds: 90)) {
+        if (DateTime.now().difference(started) > const Duration(seconds: 90)) {
           throw TimeoutException('reader image too slow');
         }
       }
@@ -911,11 +929,19 @@ Future<Uint8List?> _loadCoverBytes(
   return future;
 }
 
+int _coverBytesTotal = 0;
+
 void _rememberCover(String url, Uint8List bytes) {
+  final old = _coverBytesCache.remove(url);
+  if (old != null) _coverBytesTotal -= old.length;
   _coverBytesCache[url] = bytes;
-  // 内存里最多留 160 张防卡死，磁盘缓存不受影响。
-  while (_coverBytesCache.length > 400) {
-    _coverBytesCache.remove(_coverBytesCache.keys.first);
+  _coverBytesTotal += bytes.length;
+  // 张数+字节双上限（24MB）：只限张数时大封面 400 张可达上百 MB，
+  // 与动漫字节缓存+解码缓存叠加挤内存引发 GC 卡顿。磁盘缓存不受影响。
+  while (_coverBytesCache.length > 400 || _coverBytesTotal > 24 << 20) {
+    final first = _coverBytesCache.keys.first;
+    if (first == url && _coverBytesCache.length == 1) break;
+    _coverBytesTotal -= _coverBytesCache.remove(first)!.length;
   }
 }
 
@@ -1331,19 +1357,37 @@ Future<List<_Comic>> _fetchMangaPathApi(String path) async {
   return [for (final r in rows) r.$2];
 }
 
-Future<List<_Comic>> _fetchMangaPath(String rawPath) async {
+final _mangaPathInFlight = <String, Future<List<_Comic>>>{};
+
+/// 同路径并发去重：进漫画时预加载与页面 _load 同时拉同分组，
+/// 此前双份请求+解析。完成即移出，下拉刷新仍拉新数据。
+Future<List<_Comic>> _fetchMangaPath(String rawPath) {
   final path = rawPath.replaceAll('{weekday}', '${DateTime.now().weekday}');
-  try {
-    return await _fetchMangaPathApi(path).timeout(const Duration(seconds: 25));
-  } catch (_) {
-    // API 池全挂才退回网页镜像竞速。
-    final html = await _fetchMangaHtml(
-      path,
-    ).timeout(const Duration(seconds: 25));
-    final items = _parseAlbums(html);
-    if (items.isEmpty) throw StateError('empty');
-    return items;
-  }
+  final flying = _mangaPathInFlight[path];
+  if (flying != null) return flying;
+  final future = () async {
+    try {
+      return await _fetchMangaPathApi(
+        path,
+      ).timeout(const Duration(seconds: 25));
+    } catch (_) {
+      // API 池全挂才退回网页镜像竞速。
+      final html = await _fetchMangaHtml(
+        path,
+      ).timeout(const Duration(seconds: 25));
+      final items = _parseAlbums(html);
+      if (items.isEmpty) throw StateError('empty');
+      return items;
+    }
+  }();
+  _mangaPathInFlight[path] = future;
+  unawaited(
+    future.then<void>(
+      (_) => _mangaPathInFlight.remove(path),
+      onError: (_) => _mangaPathInFlight.remove(path),
+    ),
+  );
+  return future;
 }
 
 // ---- 云收藏预加载：启动预拉收藏列表+封面，点进云收藏秒开 ----
@@ -1644,22 +1688,33 @@ class _MangaSectionState extends State<_MangaSection> {
   List<_Comic> get _shelf => _readList('manga_shelf');
   List<_Comic> get _history => _readList('manga_history');
 
+  // 解析缓存：_shelf/_history 每次 build/isFavorite 都整表
+  // jsonDecode，收藏越多越卡。原文不变直接复用（返回副本防外部改）。
+  final _listCache = <String, (String, List<_Comic>)>{};
+
   List<_Comic> _readList(String key) {
     final raw = widget.store.preferences.getString(key);
     if (raw == null || raw.isEmpty) return [];
+    final hit = _listCache[key];
+    if (hit != null && hit.$1 == raw) return [...hit.$2];
     try {
-      return (jsonDecode(raw) as List)
+      final list = (jsonDecode(raw) as List)
           .map((e) => _Comic.fromJson(e as Map<String, dynamic>))
           .toList();
+      _listCache[key] = (raw, list);
+      return [...list];
     } catch (_) {
       return [];
     }
   }
 
-  Future<void> _writeList(String key, List<_Comic> list) => widget
-      .store
-      .preferences
-      .setString(key, jsonEncode(list.map((e) => e.toJson()).toList()));
+  Future<void> _writeList(String key, List<_Comic> list) async {
+    await widget.store.preferences.setString(
+      key,
+      jsonEncode(list.map((e) => e.toJson()).toList()),
+    );
+    widget.store.sectionLibraryChanged();
+  }
 
   void _onGroupsUpdated() {
     if (!mounted || _cat != 0 || _query.isNotEmpty) return;
@@ -2591,30 +2646,22 @@ class _MangaSectionState extends State<_MangaSection> {
     if (shelf.isEmpty) {
       return Center(child: Text(tr('收藏还是空的，点开漫画收藏吧')));
     }
-    Widget section(String title, List<_Comic> items, String empty) => Column(
+    // 懒加载网格：此前 ListView+shrinkWrap 全量建卡，
+    // 本地收藏越多进页越卡。标题固定+网格独立滚动，外观不变。
+    return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Padding(
           padding: const EdgeInsets.fromLTRB(16, 16, 16, 4),
           child: Text(
-            tr(title),
+            tr('本地收藏'),
             style: Theme.of(
               context,
             ).textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w800),
           ),
         ),
-        if (items.isEmpty)
-          Padding(
-            padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
-            child: Text(tr(empty)),
-          )
-        else
-          _grid(items, emptyText: empty, shrinkWrap: true),
+        Expanded(child: _grid(shelf, emptyText: '还没有本地收藏')),
       ],
-    );
-    return ListView(
-      padding: const EdgeInsets.only(bottom: 96),
-      children: [section('本地收藏', shelf, '还没有本地收藏')],
     );
   }
 
@@ -3190,7 +3237,6 @@ class _MangaSectionState extends State<_MangaSection> {
   Widget _grid(
     List<_Comic> items, {
     required String emptyText,
-    bool shrinkWrap = false,
     bool cloud = false,
     bool ownScroll = false,
   }) {
@@ -3200,9 +3246,7 @@ class _MangaSectionState extends State<_MangaSection> {
     return ValueListenableBuilder<bool>(
       valueListenable: coverLandscapeFor('manga'),
       builder: (context, landscape, _) => GridView.builder(
-        shrinkWrap: shrinkWrap,
-        physics: shrinkWrap ? const NeverScrollableScrollPhysics() : null,
-        controller: _tab == 0 && !shrinkWrap && !ownScroll ? _scroll : null,
+        controller: _tab == 0 && !ownScroll ? _scroll : null,
         padding: const EdgeInsets.fromLTRB(16, 8, 16, 96),
         scrollCacheExtent: const ScrollCacheExtent.pixels(700),
         gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
@@ -5144,16 +5188,17 @@ Future<Directory> _animeCoverDir() async {
   final base = await getApplicationSupportDirectory();
   final dir = Directory('${base.path}/covers/anime_covers');
   if (!await dir.exists()) await dir.create(recursive: true);
-  _indexCoverDir(dir, _animeCoverDiskIndex);
+  await _indexCoverDir(dir, _animeCoverDiskIndex);
   if (!_animeCoverPruned) {
     _animeCoverPruned = true;
-    unawaited(_pruneAnimeCoverDisk(dir));
+    unawaited(_pruneCoverDisk(dir, _animeCoverDiskIndex));
   }
   return _animeCoverDirCache = dir;
 }
 
 /// 磁盘缓存上限 256MB，超了按最旧先删到 192MB（后台一次）。
-Future<void> _pruneAnimeCoverDisk(Directory dir) async {
+/// 删除同步移出磁盘索引，避免索引指向已删文件、封面同步命中后破图。
+Future<void> _pruneCoverDisk(Directory dir, Set<String> index) async {
   try {
     final files = <(File, int, DateTime)>[];
     var total = 0;
@@ -5168,17 +5213,26 @@ Future<void> _pruneAnimeCoverDisk(Directory dir) async {
     for (final f in files) {
       if (total <= 192 << 20) break;
       total -= f.$2;
+      index.remove(f.$1.path.split('/').last);
       unawaited(f.$1.delete().catchError((_) => f.$1));
     }
   } catch (_) {}
 }
 
+int _animeCoverBytesTotal = 0;
+
 void _rememberAnimeCover(String key, Uint8List bytes) {
-  // LRU：命中/写入都移到队尾，内存最多留 320 张字节（约 8MB）。
-  _animeCoverBytesCache.remove(key);
+  // LRU：命中/写入都移到队尾；张数+字节双上限（32MB），
+  // 与漫画字节缓存互不挤爆（此前只限 600 张、无字节上限）。
+  final old = _animeCoverBytesCache.remove(key);
+  if (old != null) _animeCoverBytesTotal -= old.length;
   _animeCoverBytesCache[key] = bytes;
-  while (_animeCoverBytesCache.length > 600) {
-    _animeCoverBytesCache.remove(_animeCoverBytesCache.keys.first);
+  _animeCoverBytesTotal += bytes.length;
+  while (_animeCoverBytesCache.length > 600 ||
+      _animeCoverBytesTotal > 32 << 20) {
+    final first = _animeCoverBytesCache.keys.first;
+    if (first == key && _animeCoverBytesCache.length == 1) break;
+    _animeCoverBytesTotal -= _animeCoverBytesCache.remove(first)!.length;
   }
 }
 
@@ -5409,7 +5463,6 @@ class _AnimeCoverImageState extends State<_AnimeCoverImage> {
   bool _useFallback = false;
   bool _retried = false;
   bool _refreshed = false;
-  bool _failed = false;
 
   @override
   void initState() {
@@ -5433,7 +5486,6 @@ class _AnimeCoverImageState extends State<_AnimeCoverImage> {
       _useFallback = false;
       _retried = false;
       _refreshed = false;
-      _failed = false;
     }
   }
 
@@ -5483,7 +5535,7 @@ class _AnimeCoverImageState extends State<_AnimeCoverImage> {
             _retried = false;
           });
         } else {
-          setState(() => _failed = true);
+          setState(() {});
         }
       } else if (!_useFallback) {
         setState(() {
@@ -5491,7 +5543,7 @@ class _AnimeCoverImageState extends State<_AnimeCoverImage> {
           _retried = false;
         });
       } else {
-        setState(() => _failed = true);
+        setState(() {});
       }
     }());
   }
@@ -5523,17 +5575,11 @@ class _AnimeCoverImageState extends State<_AnimeCoverImage> {
       );
     }
     if (bytes == null) {
+      // 静态占位不转圈：每卡一个 CircularProgressIndicator 时
+      // 一屏十几个动画 ticker 滚动中持续重绘（同漫画封面占位）。
       return ColoredBox(
         color: Theme.of(context).colorScheme.surfaceContainerLow,
-        child: Center(
-          child: _failed
-              ? const Icon(Icons.animation_rounded)
-              : const SizedBox(
-                  width: 22,
-                  height: 22,
-                  child: CircularProgressIndicator(strokeWidth: 2),
-                ),
-        ),
+        child: const Center(child: Icon(Icons.animation_rounded)),
       );
     }
     // 同一 Uint8List 实例 + 同 cacheWidth = 解码缓存命中；
@@ -5726,13 +5772,29 @@ Future<(String, String)> _fetchAnimeHtmlFastBase(String path) async {
   return completer.future;
 }
 
-Future<List<_AnimeVideo>> _fetchAnimeCards(String path) async {
-  final items = _parseAnimeCards(await _fetchAnimeHtml(path));
-  for (final v in items) {
-    _registerAnimeCovers(v);
-  }
-  if (items.isEmpty) throw StateError('empty');
-  return items;
+final _animeCardsInFlight = <String, Future<List<_AnimeVideo>>>{};
+
+/// 同路径并发去重：进动漫时 preloadAnimeSection 与 _load 同时
+/// 拉同 11 组，此前双份网络+双份 HTML 正则解析抢主线程。
+Future<List<_AnimeVideo>> _fetchAnimeCards(String path) {
+  final flying = _animeCardsInFlight[path];
+  if (flying != null) return flying;
+  final future = () async {
+    final items = _parseAnimeCards(await _fetchAnimeHtml(path));
+    for (final v in items) {
+      _registerAnimeCovers(v);
+    }
+    if (items.isEmpty) throw StateError('empty');
+    return items;
+  }();
+  _animeCardsInFlight[path] = future;
+  unawaited(
+    future.then<void>(
+      (_) => _animeCardsInFlight.remove(path),
+      onError: (_) => _animeCardsInFlight.remove(path),
+    ),
+  );
+  return future;
 }
 
 List<(String, List<_AnimeVideo>)> _animeCachedGroups = [];
@@ -6040,7 +6102,7 @@ class _AnimeSection extends StatefulWidget {
 class _AnimeSectionState extends State<_AnimeSection> {
   final _search = TextEditingController();
   final _carousel = PageController();
-  int _carouselIndex = 0;
+  final _carouselIndex = ValueNotifier<int>(0);
   int _carouselDir = 1; // 自动播放来回方向：1 正向、-1 反向
   Timer? _carouselTimer;
   bool _carouselHold = false;
@@ -6058,13 +6120,21 @@ class _AnimeSectionState extends State<_AnimeSection> {
   int _loadGen = 0; // 旧请求结果不许串到新搜索/刷新
   bool _searchFailed = false;
 
+  // 解析缓存：收藏页 build 里 _favorites 被反复取（判空/计数/
+  // 每格 itemBuilder），此前每格整表 jsonDecode，收藏越多越卡。
+  (String, List<_AnimeVideo>)? _favoritesCache;
+
   List<_AnimeVideo> get _favorites {
     final raw = widget.store.preferences.getString('anime_shelf');
     if (raw == null || raw.isEmpty) return [];
+    final hit = _favoritesCache;
+    if (hit != null && hit.$1 == raw) return [...hit.$2];
     try {
-      return (jsonDecode(raw) as List)
+      final list = (jsonDecode(raw) as List)
           .map((e) => _AnimeVideo.fromJson(e as Map<String, dynamic>))
           .toList();
+      _favoritesCache = (raw, list);
+      return [...list];
     } catch (_) {
       return [];
     }
@@ -6109,6 +6179,7 @@ class _AnimeSectionState extends State<_AnimeSection> {
     _carouselTimer?.cancel();
     _search.dispose();
     _carousel.dispose();
+    _carouselIndex.dispose();
     super.dispose();
   }
 
@@ -6177,7 +6248,7 @@ class _AnimeSectionState extends State<_AnimeSection> {
     if (picked.isEmpty) return;
     _banner = picked;
     _bannerDrawn = true;
-    _carouselIndex = 0;
+    _carouselIndex.value = 0;
     _carouselDir = 1;
     // 抽中封面立即优先预热同一缓存（同键、轮播尺寸 800）。
     _warmAnimeCovers(
@@ -6234,7 +6305,7 @@ class _AnimeSectionState extends State<_AnimeSection> {
       _carouselTimer = Timer(const Duration(seconds: 1), _advanceCarousel);
       return;
     }
-    var next = _carouselIndex + _carouselDir;
+    var next = _carouselIndex.value + _carouselDir;
     if (next >= _banner.length) {
       _carouselDir = -1;
       next = _banner.length - 2;
@@ -6352,6 +6423,7 @@ class _AnimeSectionState extends State<_AnimeSection> {
       'anime_shelf',
       jsonEncode(next.map((e) => e.toJson()).toList()),
     );
+    widget.store.sectionLibraryChanged();
     if (mounted) setState(() {});
   }
 
@@ -6385,6 +6457,7 @@ class _AnimeSectionState extends State<_AnimeSection> {
         'anime_history',
         jsonEncode([video, ...hist].take(60).map((e) => e.toJson()).toList()),
       );
+      widget.store.sectionLibraryChanged();
     } catch (_) {}
   }
 
@@ -6842,7 +6915,7 @@ class _AnimeSectionState extends State<_AnimeSection> {
                                 // 到末张反向、到首张正向，来回走。
                                 if (i >= banner.length - 1) _carouselDir = -1;
                                 if (i <= 0) _carouselDir = 1;
-                                setState(() => _carouselIndex = i);
+                                _carouselIndex.value = i;
                               },
                               itemBuilder: (context, i) {
                                 final v = banner[i];
@@ -6929,26 +7002,35 @@ class _AnimeSectionState extends State<_AnimeSection> {
                             left: 0,
                             right: 0,
                             bottom: 8,
-                            child: Row(
-                              mainAxisAlignment: MainAxisAlignment.center,
-                              children: [
-                                for (var i = 0; i < banner.length; i++)
-                                  AnimatedContainer(
-                                    duration: const Duration(milliseconds: 200),
-                                    curve: Curves.easeOutCubic,
-                                    width: i == _carouselIndex ? 18 : 6,
-                                    height: 6,
-                                    margin: const EdgeInsets.symmetric(
-                                      horizontal: 3,
+                            // 圆点局部刷新：翻页不再 setState 整页
+                            // （11 分组横排全部重建）。
+                            child: ValueListenableBuilder<int>(
+                              valueListenable: _carouselIndex,
+                              builder: (context, carouselIndex, _) => Row(
+                                mainAxisAlignment: MainAxisAlignment.center,
+                                children: [
+                                  for (var i = 0; i < banner.length; i++)
+                                    AnimatedContainer(
+                                      duration: const Duration(
+                                        milliseconds: 200,
+                                      ),
+                                      curve: Curves.easeOutCubic,
+                                      width: i == carouselIndex ? 18 : 6,
+                                      height: 6,
+                                      margin: const EdgeInsets.symmetric(
+                                        horizontal: 3,
+                                      ),
+                                      decoration: BoxDecoration(
+                                        color: i == carouselIndex
+                                            ? Colors.white
+                                            : Colors.white.withValues(
+                                                alpha: .5,
+                                              ),
+                                        borderRadius: BorderRadius.circular(3),
+                                      ),
                                     ),
-                                    decoration: BoxDecoration(
-                                      color: i == _carouselIndex
-                                          ? Colors.white
-                                          : Colors.white.withValues(alpha: .5),
-                                      borderRadius: BorderRadius.circular(3),
-                                    ),
-                                  ),
-                              ],
+                                ],
+                              ),
                             ),
                           ),
                         ],
@@ -8338,6 +8420,15 @@ class _AnimeDetailPageState extends State<_AnimeDetailPage>
                               const SizedBox(height: 12),
                               OutlinedButton.icon(
                                 onPressed: () async {
+                                  flyCoverToDock(
+                                    context,
+                                    dockId: 'nav-anime-fav',
+                                    adding: !fav,
+                                    cover: _AnimeCoverImage(
+                                      widget.video,
+                                      landscape: true,
+                                    ),
+                                  );
                                   await widget.onToggleFavorite();
                                   if (mounted) setState(() {});
                                 },
@@ -8602,6 +8693,15 @@ class _AnimeDetailPageState extends State<_AnimeDetailPage>
                             : Icons.bookmark_border_rounded,
                       ),
                       onPressed: () async {
+                        flyCoverToDock(
+                          context,
+                          dockId: 'nav-anime-fav',
+                          adding: !fav,
+                          cover: _AnimeCoverImage(
+                            widget.video,
+                            landscape: true,
+                          ),
+                        );
                         await widget.onToggleFavorite();
                         if (mounted) setState(() {});
                       },
@@ -9552,6 +9652,12 @@ class _AnimePlayPageState extends State<_AnimePlayPage>
           fav ? Icons.bookmark_rounded : Icons.bookmark_add_outlined,
           tr(fav ? '已追剧' : '追剧'),
           () async {
+            flyCoverToDock(
+              context,
+              dockId: 'nav-anime-fav',
+              adding: !fav,
+              cover: _AnimeCoverImage(_video, landscape: true),
+            );
             await widget.onToggleFavorite(_video);
             if (mounted) setState(() {});
           },
@@ -10844,6 +10950,7 @@ class SectionRecentRow extends StatelessWidget {
         ? list.where((e) => e['id'] != item['id']).toList()
         : [item, ...list];
     await store.preferences.setString(key, jsonEncode(list));
+    store.sectionLibraryChanged();
   }
 
   void _open(BuildContext context, Map<String, dynamic> item) {

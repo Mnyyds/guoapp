@@ -142,8 +142,9 @@ class VpnController extends ChangeNotifier {
   String selectedNode = '';
   bool sortByDelay = false;
 
-  /// 勾选走代理的条目 id（anime/manga/站源 id），默认动漫+漫画。
-  Set<String> checkedModules = {'anime', 'manga'};
+  /// 勾选走代理的条目 id（anime/manga/asmr/站源 id），
+  /// 默认动漫+漫画+ASMR（境外站直连 DNS 易被污染）。
+  Set<String> checkedModules = {'anime', 'manga', 'asmr'};
 
   /// 本地代理监听端口（核心运行时有效）。
   int get port => status.port;
@@ -337,6 +338,17 @@ class VpnController extends ChangeNotifier {
         if (decoded is List) {
           checkedModules = {for (final item in decoded) item.toString()};
         }
+      }
+      // ASMR 条目后加：老用户持久化的勾选里没有 asmr，开了代理
+      // JA 仍直连、DNS 污染证书不匹配。一次性补勾选，之后用户
+      // 手动取消不再强加。
+      if (!(prefs.getBool('${_prefix}asmrProxyCheckedV1') ?? false)) {
+        checkedModules.add('asmr');
+        await prefs.setBool('${_prefix}asmrProxyCheckedV1', true);
+        await prefs.setString(
+          '${_prefix}checkedModules',
+          jsonEncode(checkedModules.toList()),
+        );
       }
       autoUpdateHours = prefs.getInt('${_prefix}autoUpdateHours') ?? 24;
       activeSubscriptionId = prefs.getString('${_prefix}activeId');
@@ -723,6 +735,79 @@ class VpnController extends ChangeNotifier {
     return mode != 'direct' && checkedModules.contains(entryId)
         ? 'PROXY 127.0.0.1:$port'
         : 'DIRECT';
+  }
+
+  /// 手机系统代理（Android ConnectivityManager.defaultProxy，
+  /// 经 duanju/device 通道 systemProxy 读取，与 SystemProxyMonitor
+  /// 同一来源）。findProxy 回调是同步的，必须提前异步读好缓存；
+  /// [refreshSystemProxy] 节流 30 秒，请求发出前调用即可。
+  /// 注意：FlClash 等 TUN/VPN 模式不写系统代理，这里读到的是空，
+  /// 那种情况流量由系统 VPN 在 OS 层接管，直连 socket 也会走它。
+  String? _systemProxy;
+  List<String> _systemProxyBypass = const [];
+  DateTime? _systemProxyAt;
+  Future<void>? _systemProxyInFlight;
+
+  /// 当前缓存的系统代理（PROXY host:port 形式），无则 null。
+  String? get systemProxy => _systemProxy;
+
+  Future<void> refreshSystemProxy({bool force = false}) {
+    final at = _systemProxyAt;
+    if (!force &&
+        at != null &&
+        DateTime.now().difference(at) < const Duration(seconds: 30)) {
+      return Future.value();
+    }
+    return _systemProxyInFlight ??= _refreshSystemProxyOnce().whenComplete(
+      () => _systemProxyInFlight = null,
+    );
+  }
+
+  Future<void> _refreshSystemProxyOnce() async {
+    _systemProxyAt = DateTime.now();
+    try {
+      final result = await const MethodChannel('duanju/device')
+          .invokeMapMethod<String, dynamic>('systemProxy')
+          .timeout(const Duration(seconds: 2));
+      final raw = (result?['https'] as String?)?.trim().isNotEmpty == true
+          ? result!['https'] as String
+          : (result?['http'] as String? ?? '');
+      final uri = Uri.tryParse(raw.trim());
+      _systemProxy = (uri != null && uri.host.isNotEmpty && uri.port > 0)
+          ? 'PROXY ${uri.host}:${uri.port}'
+          : null;
+      _systemProxyBypass = [
+        for (final item in (result?['bypass'] as List? ?? const []))
+          '$item'.trim().toLowerCase(),
+      ].where((item) => item.isNotEmpty).toList();
+    } catch (_) {
+      // 读不到（非 Android/PAC/通道异常）按无系统代理处理，
+      // 不保留旧值，避免手机已关代理还往死端口发。
+      _systemProxy = null;
+      _systemProxyBypass = const [];
+    }
+  }
+
+  bool _systemProxyBypassed(Uri uri) {
+    final host = uri.host.toLowerCase();
+    if (host == 'localhost' || host.startsWith('127.')) return true;
+    for (final pattern in _systemProxyBypass) {
+      final domain = pattern.startsWith('*.') ? pattern.substring(2) : pattern;
+      if (host == domain || host.endsWith('.$domain')) return true;
+    }
+    return false;
+  }
+
+  /// 跟随系统代理的 findProxy：App 内代理开着且该模块勾选 →
+  /// 走 App 内本地代理；没开/未勾选 → 跟随手机系统代理；
+  /// 手机也没开 → 直连。JA 封面/列表用这条：此前 App 内代理
+  /// 没开时封面被强制 DIRECT+DoH 直连 DLsite，真机被拖死
+  /// 一直耳机占位，而浏览器走手机代理秒开。
+  String findProxyWithSystemFallback(String entryId, Uri uri) {
+    if (moduleUsesProxy(entryId)) return 'PROXY 127.0.0.1:$port';
+    final system = _systemProxy;
+    if (system != null && !_systemProxyBypassed(uri)) return system;
+    return 'DIRECT';
   }
 
   /// 模块安装等非内容流量：代理运行中走本地代理（GitHub 等更易达），

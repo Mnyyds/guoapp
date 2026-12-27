@@ -75,7 +75,7 @@ Future<String?> restoreBackupFile(
               modules,
             ])
           : tr('包含 {0} 个用户。', [(data['profiles'] as List).length]),
-      tr('将替换本机的用户、追剧、观看记录、偏好设置和站源开关；已下载视频保留。'),
+      tr('将替换本机的用户、追剧、观看记录、四分区收藏与历史、偏好设置和站源开关；已下载视频保留。'),
       modules > 0
           ? tr('恢复后使用备份内的管理员密码登录，并可选择安装本机缺少的模块。')
           : tr('恢复后使用备份内的管理员密码登录。'),
@@ -99,7 +99,7 @@ Future<String?> recoverBackupFile(
   final accepted = await _confirm(
     context,
     title: tr('从备份恢复用户与记录？'),
-    message: tr('将使用这份备份替换损坏的用户配置、追剧、观看记录和偏好设置；已下载视频保留。建议先导出原始配置。'),
+    message: tr('将使用这份备份替换损坏的用户配置、追剧、观看记录、四分区收藏与历史和偏好设置；已下载视频保留。建议先导出原始配置。'),
     action: tr('继续恢复'),
   );
   if (accepted != true || !context.mounted) return null;

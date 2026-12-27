@@ -464,6 +464,25 @@ func nativeDispatch(input nativeInput) (any, error) {
 		})
 	case "updateSystemProxy":
 		return true, engine.updateSystemProxy(input.SystemProxy)
+	case "moduleSiteUrl":
+		// 手动验证入口要打开的站点首页：模块 baseUrl 优先，
+		// 没有就第一个静态主机/别名。
+		source := canonicalProviderSource(input.Source)
+		if descriptor, ok := registeredDescriptor(source); ok {
+			if descriptor.BaseURL != "" {
+				return map[string]string{"url": descriptor.BaseURL}, nil
+			}
+			for _, host := range append(descriptor.StaticHosts, descriptor.Aliases...) {
+				if host != "" && !strings.Contains(host, "*") {
+					return map[string]string{"url": "https://" + host + "/"}, nil
+				}
+			}
+		}
+		return map[string]string{"url": ""}, nil
+	case "setVerifiedCookies":
+		// 手动过 Cloudflare 验证回传 Cookie：URL=站点地址，
+		// Message=Cookie 头。之后模块请求自动带上。
+		return true, setVerifiedCookies(input.URL, input.Message)
 	case "resetNetwork":
 		engine.resetNetwork()
 		return true, nil

@@ -8,8 +8,9 @@ import '../local_store.dart';
 import 'app_scope.dart';
 import 'widgets/focus_ring.dart';
 
-const termsVersion = 2;
+const termsVersion = 3;
 List<String> get _clauses => [
+  tr('**未开启限制级时，只有红果短剧；开启方法：我的 → 设置 → 用户。**'),
   tr('{0} 是开源软件，框架与模块商店中的站源模块代码公开，仅供个人学习与技术研究，**不收费，不提供任何付费服务**。', [appName]),
   tr('{0} 与红果短剧及其他各站源的运营方**无任何关联**，未获得其授权或认可；文中提到的名称和商标归各自权利人所有。', [appName]),
   tr(
