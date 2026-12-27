@@ -31,6 +31,10 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
 
+    buildFeatures {
+        buildConfig = true
+    }
+
     defaultConfig {
         applicationId = appPackageName
         minSdk = 24
@@ -98,6 +102,8 @@ dependencies {
     // 节点代理：ExoPlayer 数据源需按模块走本地 mixed 端口或直连，
     // DefaultHttpDataSource 无代理钩子，用 OkHttp 数据源（传递依赖 okhttp）。
     implementation("androidx.media3:media3-datasource-okhttp:$media3Version")
+    implementation("io.github.tdlib-android:core:0.1.4")
+    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2")
     // 手动验证 WebView 接 App 内代理：不引 androidx.webkit
     // （构建环境拉不到该依赖），JaVerifyWebViewFactory 里用反射
     // 调 WebView 内部 boundary 接口实现同样的 ProxyController。

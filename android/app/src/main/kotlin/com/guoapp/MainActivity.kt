@@ -79,6 +79,7 @@ class MainActivity : FlutterActivity() {
     private var mediaControls: MediaControls? = null
     private var exoPlayer: ExoPlayerBridge? = null
     private var localProxyChannel: com.guoapp.vpn.LocalProxyChannel? = null
+    private var tdlibBridge: com.guoapp.tdlib.TDLibBridge? = null
     private var headroomReadAt = 0L
     private var thermalHeadroom: Double? = null
     private var deviceChannel: MethodChannel? = null
@@ -422,7 +423,10 @@ class MainActivity : FlutterActivity() {
         flutterSurfaceView.holder.addCallback(object : SurfaceHolder.Callback {
             override fun surfaceCreated(holder: SurfaceHolder) {
                 flutterSurface = holder.surface
-                applySurfaceFrameRate()
+                // Surface 就绪后再要一次最高刷新率：部分机型在 onCreate 时
+                // 还拿不到完整的 supportedModes。
+                if (!televisionMode) preferHighRefreshRate()
+                else applySurfaceFrameRate()
             }
 
             override fun surfaceChanged(
@@ -491,6 +495,8 @@ class MainActivity : FlutterActivity() {
         exoPlayer = ExoPlayerBridge(this, flutterEngine.dartExecutor.binaryMessenger, flutterEngine.renderer)
         localProxyChannel?.dispose()
         localProxyChannel = com.guoapp.vpn.LocalProxyChannel(this, flutterEngine)
+        tdlibBridge?.dispose()
+        tdlibBridge = com.guoapp.tdlib.TDLibBridge(this, flutterEngine.dartExecutor.binaryMessenger)
         flutterEngine.platformViewsController.registry.registerViewFactory(
             ExoSurfaceViewFactory.VIEW_TYPE,
             ExoSurfaceViewFactory { exoPlayer },
@@ -917,6 +923,8 @@ class MainActivity : FlutterActivity() {
         deviceChannel = null
         localProxyChannel?.dispose()
         localProxyChannel = null
+        tdlibBridge?.dispose()
+        tdlibBridge = null
         super.cleanUpFlutterEngine(flutterEngine)
     }
 }

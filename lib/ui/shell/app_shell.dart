@@ -24,7 +24,10 @@ import '../explore/explore_page.dart';
 import '../explore/source_actions.dart';
 import '../follow/follow_page.dart';
 import '../history/history_page.dart';
+import '../channels/channels_page.dart';
 import '../mine/mine_page.dart';
+import '../../channels/channel_playback.dart';
+import '../../channels/tg_store.dart';
 import '../sections/asmr_page.dart';
 import '../sections/section_page.dart';
 import '../sections/section_switcher.dart';
@@ -41,6 +44,7 @@ import '../widgets/source_bar.dart';
 
 enum AppTab {
   explore('首页', Icons.home_outlined, Icons.home_rounded),
+  channels('频道', Icons.campaign_outlined, Icons.campaign_rounded),
   anime('动漫', Icons.animation_outlined, Icons.animation_rounded),
   manga('漫画', Icons.menu_book_outlined, Icons.menu_book_rounded),
   hongguo(
@@ -109,6 +113,8 @@ class AppShellState extends State<AppShell>
   final _televisionTabs = GlobalKey();
   final _pagesKey = GlobalKey();
   final _explore = GlobalKey<ExplorePageState>();
+  final _channels = GlobalKey<ChannelsPageState>();
+  late final _channelStore = TgStore.shared();
   late final _bars = AnimationController(vsync: this);
   late var _tab = widget.store.canBrowse ? AppTab.explore : AppTab.follow;
   late final _visitedTabs = <AppTab>{_tab};
@@ -332,6 +338,7 @@ class AppShellState extends State<AppShell>
         AppTab.manga || AppTab.asmr => false,
         AppTab.history =>
           widget.store.historyTab && !AppScope.of(context).television,
+        AppTab.channels => true,
         AppTab.follow || AppTab.mine => true,
       })
         tab,
@@ -358,6 +365,10 @@ class AppShellState extends State<AppShell>
     _visitedTabs.add(tab);
     setState(() => _tab = tab);
     if (tab == AppTab.follow) _followUpdater?.trigger();
+    if (tab != AppTab.channels) {
+      ChannelPlayback.pauseAll();
+      unawaited(_channelStore.tdlib.pauseDownloads());
+    }
   }
 
   /// 上滑多少距离头顶+导航完全隐藏：接近头顶整块高度，
@@ -418,6 +429,7 @@ class AppShellState extends State<AppShell>
       return navigator.popUntil((route) => route.isFirst);
     }
     if (tab == AppTab.explore) return _explore.currentState?.reselect();
+    if (tab == AppTab.channels) return _channels.currentState?.reselect();
     for (final position in _tabScrolls[tab.index].positions) {
       if (position.pixels <= position.minScrollExtent) continue;
       unawaited(
@@ -486,6 +498,7 @@ class AppShellState extends State<AppShell>
 
   Widget _root(AppTab tab) => switch (tab) {
     AppTab.explore => ExplorePage(key: _explore, store: widget.store),
+    AppTab.channels => ChannelsPage(key: _channels, store: _channelStore),
     AppTab.anime => SectionPage(
       store: widget.store,
       anime: true,
@@ -699,6 +712,7 @@ class AppShellState extends State<AppShell>
                           AppTab.follow || AppTab.hongguo => _followEntry,
                           AppTab.mine => _mineEntry,
                           AppTab.explore ||
+                          AppTab.channels ||
                           AppTab.anime ||
                           AppTab.manga ||
                           AppTab.asmr ||

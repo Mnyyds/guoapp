@@ -8,6 +8,7 @@ import 'package:flutter/foundation.dart'
 import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart' show ScrollCacheExtent;
 import 'package:flutter/services.dart' show MethodChannel;
 import 'package:media_kit/media_kit.dart';
 
@@ -5933,6 +5934,11 @@ class _AsmrPlayback extends ChangeNotifier with WidgetsBindingObserver {
     }
     syncMedia();
   }
+}
+
+/// 频道视频开始播放时暂停 ASMR，避免两路声音和两套解码器同时占用。
+void pauseAsmrPlayback() {
+  _AsmrPlayback.instance.player?.pause();
 }
 
 /// 首页底栏上方 ASMR 播放任务栏，样式对齐短剧 DockedPlaybackBar。

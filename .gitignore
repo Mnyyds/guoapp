@@ -7,6 +7,7 @@ coverage/
 
 native/build/
 android/app/src/main/jniLibs/
+android/.kotlin/
 windows/runner/duanju_core.dll
 windows/runner/duanju_core.h
 linux/runner/libduanju_core.so

@@ -9,4 +9,7 @@
 -keep class io.flutter.plugins.GeneratedPluginRegistrant { *; }
 -keep class com.guoapp.** { *; }
 -keep class com.arthenica.ffmpegkit.** { *; }
+# TDLib JNI looks up org.drinkless.tdlib classes by name.
+-keep class org.drinkless.tdlib.** { *; }
+-dontwarn org.drinkless.tdlib.**
 -dontwarn io.flutter.**

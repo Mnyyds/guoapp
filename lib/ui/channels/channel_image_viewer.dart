@@ -1,0 +1,87 @@
+import 'package:flutter/material.dart';
+
+import '../../channels/channel_media_cache.dart';
+import '../../channels/tdlib_bridge.dart';
+import '../../channels/tg_models.dart';
+import 'channel_image.dart';
+
+class ChannelImageViewer extends StatefulWidget {
+  const ChannelImageViewer({
+    super.key,
+    required this.images,
+    required this.index,
+    required this.tdlib,
+  });
+
+  final List<TgMedia> images;
+  final int index;
+  final TdlibBridge tdlib;
+
+  @override
+  State<ChannelImageViewer> createState() => _ChannelImageViewerState();
+}
+
+class _ChannelImageViewerState extends State<ChannelImageViewer> {
+  late final _page = PageController(initialPage: widget.index);
+  late var _index = widget.index;
+
+  List<String> get _urls => [
+    for (final media in widget.images)
+      media.kind == TgMediaKind.photo
+          ? media.thumb
+          : (media.thumb.isNotEmpty ? media.thumb : media.video ?? ''),
+  ];
+
+  @override
+  void initState() {
+    super.initState();
+    ChannelMediaCache.instance.prefetchAround(
+      _urls,
+      widget.index,
+      tdlib: widget.tdlib,
+    );
+  }
+
+  @override
+  void dispose() {
+    _page.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      backgroundColor: Colors.black,
+      appBar: AppBar(
+        backgroundColor: Colors.black,
+        foregroundColor: Colors.white,
+        title: Text('${_index + 1} / ${widget.images.length}'),
+      ),
+      body: PageView.builder(
+        controller: _page,
+        itemCount: widget.images.length,
+        onPageChanged: (i) {
+          setState(() => _index = i);
+          ChannelMediaCache.instance.prefetchAround(
+            _urls,
+            i,
+            tdlib: widget.tdlib,
+          );
+        },
+        itemBuilder: (context, i) {
+          return RepaintBoundary(
+            child: InteractiveViewer(
+              child: Center(
+                child: ChannelImage(
+                  url: _urls[i],
+                  tdlib: widget.tdlib,
+                  fit: BoxFit.contain,
+                ),
+              ),
+            ),
+          );
+        },
+      ),
+    );
+  }
+}
