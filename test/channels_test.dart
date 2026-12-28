@@ -4,6 +4,7 @@ import 'package:duanju_app/channels/channel_http.dart';
 import 'package:duanju_app/channels/tg_deeplink.dart';
 import 'package:duanju_app/channels/tg_filter.dart';
 import 'package:duanju_app/channels/tg_models.dart';
+import 'package:duanju_app/channels/tdlib_bridge.dart';
 import 'package:duanju_app/channels/tg_store.dart';
 import 'package:duanju_app/channels/tg_parser.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -162,6 +163,75 @@ void main() {
       );
     },
   );
+
+  test('tdlib page timeout is not treated as a channel that cannot open', () {
+    expect(channelTdlibPageTimeout, const Duration(seconds: 45));
+    expect(
+      channelTdlibCannotOpen('TimeoutException after 0:00:08.000000'),
+      isFalse,
+    );
+    expect(
+      channelTdlibCannotOpen(
+        '@demo 是私有频道或你没有访问权限（CHANNEL_PRIVATE），需要先用这个账号加入。',
+      ),
+      isTrue,
+    );
+    expect(
+      channelVideoNeedsTdlib('https://cdn.example/v.mp4', tdlibReady: true),
+      isTrue,
+    );
+    expect(
+      channelVideoNeedsTdlib('tdfile://9?r=abc', tdlibReady: true),
+      isFalse,
+    );
+  });
+
+  test('loadMore replaces stale cached file ids with the fresh tdlib page', () {
+    final cached = TgPost(
+      channel: 'AIguoman18',
+      msgId: 40,
+      date: 1,
+      text: 'old',
+      media: [
+        TgMedia(
+          kind: TgMediaKind.video,
+          thumb: 'tdfile://3?r=thumb',
+          video: 'tdfile://4?r=video',
+          duration: 12,
+        ),
+      ],
+    );
+    final fresh = TgPost(
+      channel: 'AIguoman18',
+      msgId: 40,
+      date: 1,
+      text: 'old',
+      media: [
+        TgMedia(
+          kind: TgMediaKind.video,
+          thumb: 'tdfile://80?r=thumb',
+          video: 'tdfile://81?r=video',
+          duration: 12,
+        ),
+      ],
+    );
+    adoptChannelPostFiles(cached, fresh);
+    expect(cached.media.single.video, 'tdfile://81?r=video');
+    expect(cached.media.single.thumb, 'tdfile://80?r=thumb');
+
+    final loadMore = TgPost(
+      channel: 'AIguoman18',
+      msgId: 12,
+      media: [
+        TgMedia(
+          kind: TgMediaKind.video,
+          thumb: 'tdfile://90?r=later-thumb',
+          video: 'tdfile://91?r=later-video',
+        ),
+      ],
+    );
+    expect(loadMore.media.single.video, startsWith('tdfile://91'));
+  });
 
   test('tdlib ready hides the web preview unavailable card', () {
     const message = '@AIguoman18 的网页预览不可用（频道关闭了网页预览或不是公开频道）。可「在 Telegram 中打开」。';

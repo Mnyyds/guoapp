@@ -36,4 +36,11 @@ class TDMediaFileTest {
         assertNull(mediaDownloadRef(media, preferVideo = false))
         assertEquals("tdfile://99?mime=video/mp4", mediaDownloadRef(media, preferVideo = true))
     }
+
+    @Test
+    fun restartedSessionDoesNotReuseLocalIdWhenRemoteIsMissingOrDifferent() {
+        assertEquals(false, localFileIdReusable("remote-a", ""))
+        assertEquals(false, localFileIdReusable("remote-a", "remote-b"))
+        assertEquals(true, localFileIdReusable("remote-a", "remote-a"))
+    }
 }

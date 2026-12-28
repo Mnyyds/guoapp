@@ -259,7 +259,7 @@ class ExplorePageState extends State<ExplorePage> {
           onOpenSearch: () => openSearch(context, widget.store, source),
           onSearchSubmitted: (query) => _searchSubmitted(source, query),
           leading: [
-            const ProxyHeaderButton(plain: true),
+            const ProxyHeaderButton(style: ProxyHeaderStyle.plain),
             if (widget.store.blurCoversButton)
               if (CoverBlurScope.of(context) case final blur?)
                 BarButton(

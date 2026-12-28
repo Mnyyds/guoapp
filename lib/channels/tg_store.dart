@@ -116,17 +116,16 @@ class TgStore extends ChangeNotifier {
 
   Future<void> _save() async {
     final file = await _file('store.json');
-    await file.writeAsString(
-      jsonEncode({
-        'channels': [for (final c in channels) c.toJson()],
-        'rules': [for (final r in rules) r.toJson()],
-        'mode': mode.name,
-        'heuristics': heuristics,
-        'baseUrl': baseUrl,
-        'selectedFeed': selectedFeed,
-        'before': before,
-      }),
-    );
+    final payload = {
+      'channels': [for (final c in channels) c.toJson()],
+      'rules': [for (final r in rules) r.toJson()],
+      'mode': mode.name,
+      'heuristics': heuristics,
+      'baseUrl': baseUrl,
+      'selectedFeed': selectedFeed,
+      'before': before,
+    };
+    await file.writeAsString(await compute(jsonEncode, payload));
   }
 
   void rememberSelectedFeed(String feed) {
@@ -158,7 +157,8 @@ class TgStore extends ChangeNotifier {
     if (list == null) return;
     final file = await _file('$id.json');
     final clipped = list.length > 600 ? list.sublist(0, 600) : list;
-    await file.writeAsString(jsonEncode([for (final p in clipped) p.toJson()]));
+    final payload = [for (final p in clipped) p.toJson()];
+    await file.writeAsString(await compute(jsonEncode, payload));
   }
 
   List<TgChannel> visible({bool? adult}) {
@@ -328,14 +328,12 @@ class TgStore extends ChangeNotifier {
           needsTdLogin.add(c.id);
           errors[c.id] = c.previewUnavailable ?? '需要登录 TDLib';
         } else if (!loadedTd && tdReady) {
-          if (webOk) await _loadViaWeb(c, cursor, more, epoch);
-          if ((_epoch[c.id] ?? 0) != epoch) return;
-          if (errors[c.id] == null && (posts[c.id] ?? const []).isEmpty) {
-            errors[c.id] = '无法打开该频道';
-          } else if (c.previewUnavailable != null &&
-              errors[c.id] == c.previewUnavailable) {
+          final failure = errors[c.id] ?? '';
+          if (channelTdlibCannotOpen(failure)) {
             errors[c.id] = '无法打开该频道';
             needsTdLogin.remove(c.id);
+          } else {
+            errors.remove(c.id);
           }
         }
         if (!more && (_epoch[c.id] ?? 0) == epoch) {
@@ -358,25 +356,31 @@ class TgStore extends ChangeNotifier {
     bool more,
     int epoch,
   ) async {
-    try {
-      final page = await tdlib
-          .channelPage(c.username, before: cursor)
-          .timeout(const Duration(seconds: 8));
-      if ((_epoch[c.id] ?? 0) != epoch) return true;
-      _merge(c, page, more: more);
-      errors.remove(c.id);
-      needsTdLogin.remove(c.id);
-      tdRestricted.remove(c.id);
-      c.previewUnavailable = null;
-      unawaited(_save());
-      return true;
-    } catch (e) {
-      final msg = '$e';
-      if (msg.contains('受限') || msg.contains('sensitive')) {
-        tdRestricted.add(c.id);
+    Object? lastError;
+    for (var attempt = 0; attempt < 2; attempt++) {
+      try {
+        final page = await tdlib
+            .channelPage(c.username, before: cursor)
+            .timeout(channelTdlibPageTimeout);
+        if ((_epoch[c.id] ?? 0) != epoch) return true;
+        _merge(c, page, more: more);
+        errors.remove(c.id);
+        needsTdLogin.remove(c.id);
+        tdRestricted.remove(c.id);
+        c.previewUnavailable = null;
+        unawaited(_save());
+        return true;
+      } catch (e) {
+        lastError = e;
+        final msg = '$e';
+        if (msg.contains('受限') || msg.contains('sensitive')) {
+          tdRestricted.add(c.id);
+        }
+        if (channelTdlibCannotOpen(msg) || attempt == 1) break;
       }
-      return false;
     }
+    if (lastError != null) errors[c.id] = '$lastError';
+    return false;
   }
 
   Future<void> _loadViaWeb(
@@ -451,12 +455,7 @@ class TgStore extends ChangeNotifier {
       a.date == b.date;
 
   void _adoptFiles(TgPost keep, TgPost fresh) {
-    keep.media = fresh.media;
-    keep.views = fresh.views;
-    keep.links = fresh.links;
-    keep.textLinks = fresh.textLinks;
-    keep.buttons = fresh.buttons;
-    keep.preview = fresh.preview;
+    adoptChannelPostFiles(keep, fresh);
   }
 
   void _merge(TgChannel c, TgChannelPage page, {required bool more}) {
@@ -564,6 +563,31 @@ class TgStore extends ChangeNotifier {
     notifyListeners();
     return bundle.rules.length;
   }
+}
+
+void adoptChannelPostFiles(TgPost keep, TgPost fresh) {
+  keep.media = fresh.media;
+  keep.views = fresh.views;
+  keep.links = fresh.links;
+  keep.textLinks = fresh.textLinks;
+  keep.buttons = fresh.buttons;
+  keep.preview = fresh.preview;
+}
+
+bool channelTdlibCannotOpen(String error) {
+  final msg = error.toLowerCase();
+  return msg.contains('channel_private') ||
+      msg.contains('私有频道') ||
+      msg.contains('没有访问权限') ||
+      msg.contains('找不到 @') ||
+      msg.contains('username_not_occupied') ||
+      msg.contains('username_invalid');
+}
+
+bool channelVideoNeedsTdlib(String? video, {required bool tdlibReady}) {
+  if (!tdlibReady) return false;
+  if (video == null || video.isEmpty) return true;
+  return !video.startsWith('tdfile://');
 }
 
 bool channelFeedErrorVisible({

@@ -176,14 +176,7 @@ class TDLibBridge(
             val ref = TDFileRef.parse(call.argument<String>("ref")) ?: throw IllegalArgumentException("无效的 TDLib 文件地址")
             if (auth.isStarting) waitUntilSettled()
             val id = freshFileId(ref, call.argument<String>("channel"), call.argument<Int>("msgId"), call.argument<Int>("index") ?: 0, preferVideo = false)
-            try {
-                withTimeout(20_000) {
-                    withContext(Dispatchers.IO) { requireReady().download(id) }
-                }.absolutePath
-            } catch (t: Throwable) {
-                runCatching { requireReady().cancelDownload(id) }
-                throw t
-            }
+            withContext(Dispatchers.IO) { requireReady().download(id) }.absolutePath
         }
         "preparePlayback" -> preparePlayback(
             call.argument<String>("ref").orEmpty(),
@@ -366,7 +359,7 @@ class TDLibBridge(
         return info
     }
 
-    private suspend fun channelPage(username: String, before: Int?, query: String?): Map<String, Any?> = withTimeout(8000) {
+    private suspend fun channelPage(username: String, before: Int?, query: String?): Map<String, Any?> = withTimeout(45_000) {
         if (auth.isStarting) waitUntilSettled()
         val info = channel(username)
         val e = requireReady()
@@ -392,7 +385,7 @@ class TDLibBridge(
         )
     }
 
-    private suspend fun history(chatId: Long, channel: String, before: Int, query: String?): Map<String, Any?> = withTimeout(8000) {
+    private suspend fun history(chatId: Long, channel: String, before: Int, query: String?): Map<String, Any?> = withTimeout(45_000) {
         if (auth.isStarting) waitUntilSettled()
         val e = requireReady()
         val fromId = if (before == 0) 0L else TDMsgId.td(before)
@@ -463,15 +456,15 @@ class TDLibBridge(
         preferVideo: Boolean,
     ): Int {
         val engine = requireReady()
-        val known = fileStateOrNull(ref.id)
-        if (known != null && (ref.remote.isBlank() || known.remote.isBlank() || known.remote == ref.remote)) {
-            return ref.id
-        }
         if (ref.remote.isNotBlank() && engine is TDLibJniEngine) {
             val remoteId = runCatching { withContext(Dispatchers.IO) { engine.remoteFileId(ref.remote) } }.getOrNull()
             if (remoteId != null && fileStateOrNull(remoteId) != null) return remoteId
         }
         idFromPost(channel, msgId, index, preferVideo)?.let { return it }
+        val known = fileStateOrNull(ref.id)
+        if (known != null && localFileIdReusable(ref.remote, known.remote)) {
+            return ref.id
+        }
         throw IllegalStateException("404 Not Found")
     }
 
@@ -529,7 +522,8 @@ class TDLibBridge(
     private suspend fun localFile(ref: String): String? {
         val parsed = TDFileRef.parse(ref) ?: return null
         if (!auth.isReady) return null
-        val st = runCatching { withContext(Dispatchers.IO) { requireReady().fileState(parsed.id) } }.getOrNull() ?: return null
+        val id = runCatching { freshFileId(parsed, null, null, 0, preferVideo = false) }.getOrNull() ?: return null
+        val st = fileStateOrNull(id) ?: return null
         return st.path.takeIf { st.completed && it.isNotEmpty() }
     }
 

@@ -6,10 +6,12 @@ import '../../app_language.dart';
 import '../../vpn/subscription_manager.dart';
 import '../app_scope.dart';
 
-class ProxyHeaderButton extends StatelessWidget {
-  const ProxyHeaderButton({super.key, this.plain = false});
+enum ProxyHeaderStyle { plain, compact, standard }
 
-  final bool plain;
+class ProxyHeaderButton extends StatelessWidget {
+  const ProxyHeaderButton({super.key, this.style = ProxyHeaderStyle.compact});
+
+  final ProxyHeaderStyle style;
 
   @override
   Widget build(BuildContext context) {
@@ -19,30 +21,39 @@ class ProxyHeaderButton extends StatelessWidget {
       builder: (context, _) {
         final on = controller.running;
         final television = AppScope.of(context).television;
-        final size = television
-            ? 20.0
-            : plain
-            ? 23.0
-            : 24.0;
+        final size = television ? 24.0 : 28.0;
+        final iconColor =
+            IconTheme.of(context).color ??
+            Theme.of(context).colorScheme.onSurface;
         return IconButton(
           tooltip: on ? tr('关闭节点代理') : tr('开启节点代理'),
           onPressed: controller.busy ? null : () => _toggle(context, !on),
-          style: IconButton.styleFrom(
-            padding: EdgeInsets.zero,
-            minimumSize: const Size(40, 40),
-            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-            visualDensity: VisualDensity.compact,
-            backgroundColor: Colors.transparent,
-            splashFactory: NoSplash.splashFactory,
-          ),
+          style: switch (style) {
+            ProxyHeaderStyle.compact => IconButton.styleFrom(
+              padding: EdgeInsets.zero,
+              minimumSize: const Size(40, 40),
+              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+              visualDensity: VisualDensity.compact,
+              backgroundColor: Colors.transparent,
+              splashFactory: NoSplash.splashFactory,
+            ),
+            ProxyHeaderStyle.plain => IconButton.styleFrom(
+              backgroundColor: Colors.transparent,
+              foregroundColor: iconColor,
+              splashFactory: NoSplash.splashFactory,
+              shape: const CircleBorder(),
+            ),
+            ProxyHeaderStyle.standard => IconButton.styleFrom(
+              backgroundColor: Colors.transparent,
+              foregroundColor: iconColor,
+              splashFactory: NoSplash.splashFactory,
+            ),
+          },
           icon: SizedBox(
             width: size,
             height: size,
             child: CustomPaint(
-              painter: _PaperPlanePainter(
-                on: on,
-                dark: Theme.of(context).brightness == Brightness.dark,
-              ),
+              painter: _PaperPlanePainter(on: on, offColor: iconColor),
             ),
           ),
         );
@@ -68,10 +79,10 @@ class ProxyHeaderButton extends StatelessWidget {
 }
 
 class _PaperPlanePainter extends CustomPainter {
-  const _PaperPlanePainter({required this.on, required this.dark});
+  const _PaperPlanePainter({required this.on, required this.offColor});
 
   final bool on;
-  final bool dark;
+  final Color offColor;
 
   static const _gradient = LinearGradient(
     begin: Alignment(-0.833, 0.833),
@@ -108,14 +119,13 @@ class _PaperPlanePainter extends CustomPainter {
           ..color = const Color.fromRGBO(236, 72, 153, 0.14),
       );
     }
+    final strokeColor = on ? const Color(0xFF1E293B) : offColor;
     final bodyStroke = Paint()
       ..style = PaintingStyle.stroke
       ..strokeWidth = 3
       ..strokeCap = StrokeCap.round
       ..strokeJoin = StrokeJoin.round
-      ..color = on
-          ? (dark ? const Color(0xFFF1F5F9) : const Color(0xFF1E293B))
-          : const Color(0xFF94A3B8);
+      ..color = strokeColor;
     canvas.drawPath(body, bodyStroke);
     final foldStroke = Paint()
       ..style = PaintingStyle.stroke
@@ -125,7 +135,7 @@ class _PaperPlanePainter extends CustomPainter {
     if (on) {
       foldStroke.shader = shader;
     } else {
-      foldStroke.color = const Color(0xFF94A3B8);
+      foldStroke.color = offColor;
     }
     canvas.drawPath(fold, foldStroke);
     final trailStroke = Paint()
@@ -135,7 +145,7 @@ class _PaperPlanePainter extends CustomPainter {
     if (on) {
       trailStroke.shader = shader;
     } else {
-      trailStroke.color = const Color(0xFFCBD5E1);
+      trailStroke.color = offColor;
     }
     _drawDashed(canvas, trail, trailStroke, 0.5, 5.5);
     canvas.restore();
@@ -160,5 +170,5 @@ class _PaperPlanePainter extends CustomPainter {
 
   @override
   bool shouldRepaint(covariant _PaperPlanePainter oldDelegate) =>
-      oldDelegate.on != on || oldDelegate.dark != dark;
+      oldDelegate.on != on || oldDelegate.offColor != offColor;
 }

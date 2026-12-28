@@ -51,6 +51,7 @@ class ChannelsPageState extends State<ChannelsPage>
   var _bad = false;
   var _tickerOn = true;
   var _tdlibWasReady = false;
+  String _tdlibSig = '';
 
   TgStore get store => widget.store;
 
@@ -59,7 +60,7 @@ class ChannelsPageState extends State<ChannelsPage>
     super.initState();
     restrictedEnabled.addListener(_changed);
     store.addListener(_changed);
-    store.tdlib.addListener(_changed);
+    store.tdlib.addListener(_tdlibChanged);
     VpnController.instance.addListener(_proxyChanged);
     WidgetsBinding.instance.addObserver(this);
     unawaited(_boot());
@@ -106,6 +107,15 @@ class ChannelsPageState extends State<ChannelsPage>
     setState(() {});
   }
 
+  void _tdlibChanged() {
+    final status = store.tdlib.status;
+    final sig =
+        '${status.ready}|${status.state}|${status.label}|${status.error}|${status.starting}';
+    if (sig == _tdlibSig) return;
+    _tdlibSig = sig;
+    _changed();
+  }
+
   void _proxyChanged() {
     ChannelImageBytes.instance.syncProxy();
     unawaited(store.tdlib.setProxy(channelTdlibProxyPort()));
@@ -115,7 +125,7 @@ class ChannelsPageState extends State<ChannelsPage>
   void dispose() {
     restrictedEnabled.removeListener(_changed);
     store.removeListener(_changed);
-    store.tdlib.removeListener(_changed);
+    store.tdlib.removeListener(_tdlibChanged);
     VpnController.instance.removeListener(_proxyChanged);
     WidgetsBinding.instance.removeObserver(this);
     _rememberScroll();

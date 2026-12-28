@@ -64,7 +64,7 @@ class ChannelImageBytes {
           msgId: msgId,
           index: index,
           fallback: fallback,
-        ).timeout(const Duration(seconds: 20));
+        ).timeout(const Duration(seconds: 45));
         await file.writeAsBytes(data, flush: false);
         _remember(url, data);
         return data;

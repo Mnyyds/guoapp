@@ -134,7 +134,11 @@ class _ChannelPlayerPageState extends State<ChannelPlayerPage> {
       final staleFile =
           _media.thumb.startsWith('tdfile://') ||
           (playable?.startsWith('tdfile://') ?? false);
-      if (staleFile && widget.store.tdlib.status.ready) {
+      final webVideo = channelVideoNeedsTdlib(
+        playable,
+        tdlibReady: widget.store.tdlib.status.ready,
+      );
+      if ((staleFile || webVideo) && widget.store.tdlib.status.ready) {
         final resolved = await widget.store.tdlib.resolvePost(
           widget.post.channel,
           widget.post.msgId,
@@ -148,7 +152,9 @@ class _ChannelPlayerPageState extends State<ChannelPlayerPage> {
                   resolved.media[widget.index].video != null
               ? widget.index
               : resolved.media.indexWhere((m) => m.video != null);
-          playable = targetIndex >= 0 ? resolved.media[targetIndex].video : null;
+          playable = targetIndex >= 0
+              ? resolved.media[targetIndex].video
+              : null;
         }
       }
       if (playable == null || playable.isEmpty) {

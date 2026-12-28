@@ -6,6 +6,8 @@ import 'package:flutter/services.dart';
 
 import 'tg_models.dart';
 
+const channelTdlibPageTimeout = Duration(seconds: 45);
+
 class TdlibStatus {
   const TdlibStatus({
     this.available = false,
@@ -204,7 +206,7 @@ class TdlibBridge extends ChangeNotifier {
       'username': username,
       'before': before,
       'query': query,
-    }).timeout(const Duration(seconds: 8));
+    }).timeout(channelTdlibPageTimeout);
     final map = Map<String, dynamic>.from(raw as Map);
     final info = map['info'] is Map
         ? Map<String, dynamic>.from(map['info'] as Map)
@@ -231,7 +233,7 @@ class TdlibBridge extends ChangeNotifier {
       'channel': channel,
       'before': before,
       'query': query,
-    }).timeout(const Duration(seconds: 8));
+    }).timeout(channelTdlibPageTimeout);
     final map = Map<String, dynamic>.from(raw as Map);
     return TgChannelPage(
       posts: _posts(map['posts']),
@@ -282,7 +284,7 @@ class TdlibBridge extends ChangeNotifier {
             'channel': channel,
             'msgId': msgId,
             'index': index,
-          }).timeout(const Duration(seconds: 22))
+          })
           as String;
 
   Future<String> preparePlayback(
