@@ -66,7 +66,11 @@ class _ChannelLoadJob {
   final Future<Uint8List> Function() start;
   final done = Completer<Uint8List>();
   var cancelled = false;
-  HttpClient? client;
+  var started = false;
+  var slotReleased = false;
+  HttpClientRequest? request;
+  TdlibBridge? tdlib;
+  String url = '';
 }
 
 class ChannelImageBytes {
@@ -86,7 +90,7 @@ class ChannelImageBytes {
     _paused = true;
     for (final job in List<_ChannelLoadJob>.of(_waiting)) {
       job.cancelled = true;
-      job.client?.close(force: true);
+      job.request?.abort();
       if (!job.done.isCompleted) {
         job.done.completeError(StateError('cancelled'));
       }
@@ -97,7 +101,7 @@ class ChannelImageBytes {
   bool get paused => _paused;
   int get inflightCount => _inflight.length;
 
-  void syncProxy() {}
+  void syncProxy() => resetChannelImageHttpClient();
 
   Uint8List? memory(String url) => _memory[url];
 
@@ -117,8 +121,17 @@ class ChannelImageBytes {
     final job = _jobs[url];
     if (job == null || job.done.isCompleted) return;
     job.cancelled = true;
-    job.client?.close(force: true);
+    job.request?.abort();
+    final tdlib = job.tdlib;
+    if (tdlib != null && url.startsWith('tdfile://')) {
+      unawaited(tdlib.cancelDownload(url));
+    }
     _waiting.remove(job);
+    if (job.started && !job.slotReleased) {
+      job.slotReleased = true;
+      _running--;
+      _drain();
+    }
     if (!job.done.isCompleted) {
       job.done.completeError(StateError('cancelled'));
     }
@@ -161,6 +174,8 @@ class ChannelImageBytes {
         _remember(url, data);
         return data;
       });
+      job.url = url;
+      job.tdlib = tdlib;
       _jobs[url] = job;
       _waiting.add(job);
       _drain();
@@ -194,19 +209,23 @@ class ChannelImageBytes {
 
   void _drain() {
     while (_running < 4 && _waiting.isNotEmpty) {
-      final job = _waiting.removeAt(0);
+      final job = _waiting.removeLast();
       if (job.cancelled) {
         if (!job.done.isCompleted) {
           job.done.completeError(StateError('cancelled'));
         }
         continue;
       }
+      job.started = true;
       _running++;
       job
           .start()
           .then(job.done.complete, onError: job.done.completeError)
           .whenComplete(() {
-            _running--;
+            if (!job.slotReleased) {
+              job.slotReleased = true;
+              _running--;
+            }
             _drain();
           });
     }
@@ -251,10 +270,14 @@ class ChannelImageBytes {
         rethrow;
       }
     }
-    final client = channelHttpClient();
-    job?.client = client;
+    final client = channelImageHttpClient();
     try {
       final req = await client.getUrl(Uri.parse(url));
+      job?.request = req;
+      if (job?.cancelled == true) {
+        req.abort();
+        throw StateError('cancelled');
+      }
       final res = await req.close().timeout(const Duration(seconds: 20));
       if (res.statusCode < 200 || res.statusCode > 299) {
         throw HttpException('HTTP ${res.statusCode}', uri: Uri.parse(url));
@@ -266,8 +289,7 @@ class ChannelImageBytes {
       }
       return builder.takeBytes();
     } finally {
-      if (identical(job?.client, client)) job?.client = null;
-      client.close(force: true);
+      job?.request = null;
     }
   }
 

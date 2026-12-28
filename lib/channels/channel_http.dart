@@ -25,6 +25,17 @@ HttpClient channelHttpClient() {
     ..findProxy = channelFindProxy;
 }
 
+HttpClient? _channelImageClient;
+
+HttpClient channelImageHttpClient() {
+  return _channelImageClient ??= channelHttpClient();
+}
+
+void resetChannelImageHttpClient() {
+  _channelImageClient?.close(force: true);
+  _channelImageClient = null;
+}
+
 String? channelProxyForUrl(String url) {
   final uri = Uri.tryParse(url);
   if (uri == null) return null;
