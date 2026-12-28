@@ -229,31 +229,9 @@ class VpnController extends ChangeNotifier {
   static bool _validTestUrl(String url) =>
       url.startsWith('http://') || url.startsWith('https://');
 
-  /// 已知 generate_204 测速地址的 http 版升级为 https：http 版
-  /// 响应带 `connection: close`（实测 www.gstatic.com），核心
-  /// unified-delay 的同连接第二发 HEAD 必然失败，计时退回
-  /// 「建连握手+首发」全程，数值系统性高 150-200ms（新加坡
-  /// 节点 FlClash <200ms、我方 300-400ms 的嫌疑主因之一）。
-  /// https 版支持 keep-alive，第二发成功只计单 RTT。只升级
-  /// 已知支持 https 的测速主机，不动订阅自定义地址。
-  static String normalizeTestUrl(String url) {
-    const knownHttpHosts = {
-      'www.gstatic.com',
-      'cp.cloudflare.com',
-      'connectivitycheck.gstatic.com',
-    };
-    final uri = Uri.tryParse(url);
-    if (uri == null || uri.scheme != 'http') return url;
-    if (!knownHttpHosts.contains(uri.host)) return url;
-    return uri.replace(scheme: 'https').toString();
-  }
-
-  /// https 测速超时/失败时的 http 回退地址（双轨）：https 需经节点
-  /// 额外 TLS 握手，弱节点/移动网络下 2.2.5 真机超时变多；FlClash
-  /// 默认 testUrl 虽为 https，但分组自带 http 地址原样使用不升级。
-  /// 我方保留 https 首测保 unified-delay 收敛，超时/失败再用同主机
-  /// http 地址复测一次判活，超时数不高于 http 口径。仅已知
-  /// generate_204 主机，自定义地址无回退返回空串。
+  /// https 测速超时/失败时的 http 回退地址：分组或默认地址本身就是
+  /// https 时，弱节点上 TLS 握手失败再用同主机 http 复测一次。
+  /// 这层回退不依赖 http 升 https，测速 URL 仍按订阅原样使用。
   static String fallbackTestUrl(String url) {
     const knownHttpsHosts = {
       'www.gstatic.com',
@@ -276,9 +254,7 @@ class VpnController extends ChangeNotifier {
     String fallbackTestUrl = '',
   }) {
     var current = name;
-    var url = _validTestUrl(fallbackTestUrl)
-        ? normalizeTestUrl(fallbackTestUrl)
-        : '';
+    var url = _validTestUrl(fallbackTestUrl) ? fallbackTestUrl : '';
     final seen = <String>{};
     while (seen.add(current)) {
       ProxyGroupInfo? group;
@@ -289,7 +265,7 @@ class VpnController extends ChangeNotifier {
         }
       }
       if (group == null || group.now.isEmpty || group.now == current) break;
-      if (_validTestUrl(group.testUrl)) url = normalizeTestUrl(group.testUrl);
+      if (_validTestUrl(group.testUrl)) url = group.testUrl;
       current = group.now;
     }
     return (name: current, testUrl: url.isEmpty ? delayTestUrl : url);

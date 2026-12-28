@@ -428,6 +428,33 @@ rules:
       expect(injected, isNot(contains('proxy-server-nameserver:\n    - 223')));
     });
 
+    test('订阅 unified-delay false、省略或带引号时都强制为 true', () {
+      const proxies = '''
+proxies:
+  - {name: A, type: ss, server: a.example.com, port: 1, cipher: aes-128-gcm, password: x}
+rules:
+  - MATCH,DIRECT
+''';
+      for (final yaml in [
+        'unified-delay: false\n$proxies',
+        proxies,
+        '"unified-delay": false\n$proxies',
+        "\'unified-delay\': false\n$proxies",
+      ]) {
+        final injected = injectClashConfig(yaml);
+        expect(injected, contains('unified-delay: true'));
+        expect(injected, isNot(contains('unified-delay: false')));
+        expect(injected, isNot(contains('"unified-delay"')));
+        expect(injected, isNot(contains("'unified-delay'")));
+        expect('unified-delay:'.allMatches(injected).length, 1);
+      }
+      final uri = parseSubscription(
+        'ss://YWVzLTEyOC1nY206eA==@127.0.0.1:1#A',
+      ).buildConfig();
+      expect(uri, contains('unified-delay: true'));
+      expect(uri, isNot(contains('unified-delay: false')));
+    });
+
     test('顶格列表块随被移除键一起移除', () {
       const yaml = '''
 dns:

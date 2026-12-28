@@ -535,27 +535,41 @@ object LocalProxyController {
                 .put("externalController", "")
                 .put("authentication", JSONArray()),
         )
-        // 自检 unified-delay 是否真在核心生效：若 apply/recipe 覆盖
-        // 导致它为 false，测速会把建连握手算进去，数值系统性高
-        // 一截（新加坡节点 FlClash <200ms、我方 300-400ms 的嫌疑
-        // 之一）。读回 general，不对就再 patch 一次并记日志。
+        ensureUnifiedDelay()
+    }
+
+    private fun readUnifiedDelay(): Boolean? {
+        val general = client.callObject("config.general")
+        return when {
+            general.has("unifiedDelay") -> general.optBoolean("unifiedDelay")
+            general.has("unified-delay") -> general.optBoolean("unified-delay")
+            else -> null
+        }
+    }
+
+    private fun ensureUnifiedDelay() {
+        val unified = runCatching { readUnifiedDelay() }.getOrElse {
+            Log.e(TAG, "config.general unifiedDelay read failed: ${it.message}")
+            null
+        }
+        Log.i(TAG, "config.general unifiedDelay=$unified")
+        if (unified == true) return
+        Log.e(TAG, "unifiedDelay is $unified after apply; re-applying once")
         runCatching {
-            val general = client.callObject("config.general")
-            val unified = when {
-                general.has("unifiedDelay") -> general.optBoolean("unifiedDelay")
-                general.has("unified-delay") -> general.optBoolean("unified-delay")
-                else -> null
-            }
-            Log.i(TAG, "config.general unifiedDelay=$unified tcpConcurrent=" +
-                general.optBoolean("tcpConcurrent"))
-            if (unified == false) {
-                client.callObject(
-                    "config.patch",
-                    JSONObject().put("unifiedDelay", true).put("tcpConcurrent", true),
-                )
-                Log.w(TAG, "unifiedDelay was off after apply; re-patched")
-            }
-        }.onFailure { Log.w(TAG, "config.general check failed: ${it.message}") }
+            client.callObject(
+                "config.patch",
+                JSONObject().put("unifiedDelay", true),
+            )
+        }.onFailure { Log.e(TAG, "unifiedDelay re-apply failed: ${it.message}") }
+        val again = runCatching { readUnifiedDelay() }.getOrElse {
+            Log.e(TAG, "config.general unifiedDelay re-read failed: ${it.message}")
+            null
+        }
+        if (again == true) {
+            Log.w(TAG, "unifiedDelay restored to true")
+        } else {
+            Log.e(TAG, "unifiedDelay still $again after re-apply")
+        }
     }
 
     private fun verifyListening(mixedPort: Int) {

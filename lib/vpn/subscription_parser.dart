@@ -1404,9 +1404,9 @@ String injectClashConfig(String yaml, {String mode = 'rule'}) {
   final kept = <String>[];
   var removing = false;
   for (final line in lines) {
-    final top = _yamlTopKey.firstMatch(line);
+    final top = _injectedTopKey(line);
     if (top != null) {
-      removing = injectedKeys.contains(top.group(1));
+      removing = injectedKeys.contains(top);
       if (!removing) kept.add(line);
       continue;
     }
@@ -1464,8 +1464,20 @@ String injectClashConfig(String yaml, {String mode = 'rule'}) {
     'tun': _tunConfig(),
     if (!keepDns) 'dns': _dnsConfig(),
   });
-  final body = lazyBody.trim();
+  final body = lazyBody
+      .split('\n')
+      .where((line) => !_unifiedDelayKey.hasMatch(line))
+      .join('\n')
+      .trim();
   return '$header$body\n';
+}
+
+final _quotedTopKey = RegExp(r'''^["']([A-Za-z0-9_-]+)["']\s*:''');
+final _unifiedDelayKey = RegExp(r'''^["']?unified-delay["']?\s*:''');
+
+String? _injectedTopKey(String line) {
+  return _yamlTopKey.firstMatch(line)?.group(1) ??
+      _quotedTopKey.firstMatch(line)?.group(1);
 }
 
 // ---------------------------------------------------------------------------

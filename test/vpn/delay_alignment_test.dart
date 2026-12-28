@@ -163,26 +163,32 @@ rules:
       expect(VpnController.delayRetestThresholdMs, 500);
     });
 
-    test('已知 http 测速地址升级 https 保统一延迟', () {
-      expect(
-        VpnController.normalizeTestUrl('http://www.gstatic.com/generate_204'),
-        'https://www.gstatic.com/generate_204',
-      );
-      expect(
-        VpnController.normalizeTestUrl('http://cp.cloudflare.com/generate_204'),
-        'https://cp.cloudflare.com/generate_204',
-      );
-      // 自定义地址不动。
-      expect(
-        VpnController.normalizeTestUrl('http://inner.example/204'),
-        'http://inner.example/204',
-      );
-      // 分组 testUrl 为 http gstatic 时解析结果已升级。
+    test('测速地址按分组原样使用，不把 http 升成 https', () {
       final target = controller.resolveDelayTarget(
         'HK-01',
         fallbackTestUrl: 'http://www.gstatic.com/generate_204',
       );
-      expect(target.testUrl, 'https://www.gstatic.com/generate_204');
+      expect(target.testUrl, 'http://www.gstatic.com/generate_204');
+      controller.parsed = ParsedSubscription(
+        format: SubscriptionFormat.clashYaml,
+        rawContent: '',
+        nodes: const [],
+        groups: const [
+          ProxyGroupInfo(
+            name: '自动选择',
+            type: 'url-test',
+            members: ['JP-01'],
+            now: 'JP-01',
+            testUrl: 'http://cp.cloudflare.com/generate_204',
+          ),
+        ],
+        skippedCount: 0,
+        skippedReasons: [],
+      );
+      expect(
+        controller.resolveDelayTarget('自动选择').testUrl,
+        'http://cp.cloudflare.com/generate_204',
+      );
     });
 
     test('https 超时回退同主机 http、自定义地址无回退', () {
