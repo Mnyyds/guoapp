@@ -7,7 +7,6 @@ import 'package:path/path.dart' as path;
 import 'package:path_provider/path_provider.dart';
 
 import '../restricted_mode.dart';
-import '../ui/channels/channel_image.dart';
 import 'tdlib_bridge.dart';
 import 'tg_client.dart';
 import 'tg_filter.dart';
@@ -277,6 +276,74 @@ class TgStore extends ChangeNotifier {
 
   Future<void> refresh(String? only) => load(only, more: false);
 
+  Future<void> refreshWindow(String? only, List<TgPost> around) async {
+    await ensureLoaded();
+    if (around.isEmpty) {
+      await refresh(only);
+      return;
+    }
+    final newest = feed(only);
+    final topIds = {for (final post in newest.take(8)) post.id};
+    if (around.any((post) => topIds.contains(post.id))) {
+      await refresh(only);
+      return;
+    }
+    final byChannel = <String, List<TgPost>>{};
+    for (final post in around) {
+      byChannel.putIfAbsent(post.channel.toLowerCase(), () => []).add(post);
+    }
+    await Future.wait([
+      for (final entry in byChannel.entries)
+        if (only == null || only == entry.key)
+          _refreshChannelWindow(entry.key, entry.value),
+    ]);
+    notifyListeners();
+  }
+
+  Future<void> _refreshChannelWindow(String id, List<TgPost> around) async {
+    final channel = this.channel(id);
+    if (channel == null || around.isEmpty) return;
+    final anchor = around
+        .map((post) => post.msgId)
+        .reduce((a, b) => a > b ? a : b);
+    final kept = before[id];
+    final epoch = (_epoch[id] ?? 0) + 1;
+    _epoch[id] = epoch;
+    loading.add(id);
+    try {
+      var loadedTd = false;
+      if (tdlib.status.ready) {
+        try {
+          final page = await tdlib
+              .channelPage(channel.username, before: anchor + 1)
+              .timeout(channelTdlibPageTimeout);
+          if ((_epoch[id] ?? 0) != epoch) return;
+          _merge(channel, page, more: true, keepCursor: true);
+          loadedTd = true;
+          errors.remove(id);
+        } catch (e) {
+          errors[id] = '$e';
+        }
+      }
+      if (!loadedTd && channel.previewUnavailable == null) {
+        try {
+          final page = await client.page(channel.username, before: anchor + 1);
+          if ((_epoch[id] ?? 0) != epoch) return;
+          _merge(channel, page, more: true, keepCursor: true);
+          errors.remove(id);
+        } catch (e) {
+          errors[id] = '$e';
+        }
+      }
+      if (kept != null) {
+        final current = before[id];
+        if (current == null || kept < current) before[id] = kept;
+      }
+    } finally {
+      if ((_epoch[id] ?? 0) == epoch) loading.remove(id);
+    }
+  }
+
   Future<void> refreshIfStale(String? only) async {
     await ensureLoaded();
     final now = DateTime.now().millisecondsSinceEpoch;
@@ -416,7 +483,8 @@ class TgStore extends ChangeNotifier {
     final list = posts[c.id];
     if (list == null || list.isEmpty) return;
     var changed = false;
-    for (final post in List<TgPost>.of(list)) {
+    final window = [...list]..sort((a, b) => b.msgId.compareTo(a.msgId));
+    for (final post in window.take(12)) {
       final stale = post.media.any(
         (m) =>
             (m.thumb.startsWith('tdfile://') && !m.thumb.contains('r=')) ||
@@ -447,6 +515,20 @@ class TgStore extends ChangeNotifier {
   int _visibleCount(String id) =>
       (posts[id] ?? const <TgPost>[]).where((p) => !p.isService).length;
 
+  bool _keepsTdlibMedia(TgPost prev, TgPost incoming) {
+    final had = prev.media.any(
+      (m) =>
+          m.thumb.startsWith('tdfile://') ||
+          (m.video?.startsWith('tdfile://') ?? false),
+    );
+    final incomingTd = incoming.media.any(
+      (m) =>
+          m.thumb.startsWith('tdfile://') ||
+          (m.video?.startsWith('tdfile://') ?? false),
+    );
+    return had && !incomingTd;
+  }
+
   bool _sameVisible(TgPost a, TgPost b) =>
       a.msgId == b.msgId &&
       a.text == b.text &&
@@ -458,7 +540,12 @@ class TgStore extends ChangeNotifier {
     adoptChannelPostFiles(keep, fresh);
   }
 
-  void _merge(TgChannel c, TgChannelPage page, {required bool more}) {
+  void _merge(
+    TgChannel c,
+    TgChannelPage page, {
+    required bool more,
+    bool keepCursor = false,
+  }) {
     if (page.info != null) upsertMeta(page.info!);
     final incoming = page.posts;
     if (!more) {
@@ -466,7 +553,10 @@ class TgStore extends ChangeNotifier {
       final map = {for (final p in old) p.msgId: p};
       for (final p in incoming) {
         final prev = map[p.msgId];
-        if (prev != null && _sameVisible(prev, p)) {
+        if (prev != null && _keepsTdlibMedia(prev, p)) {
+          prev.text = p.text.isEmpty ? prev.text : p.text;
+          prev.views = p.views.isEmpty ? prev.views : p.views;
+        } else if (prev != null && _sameVisible(prev, p)) {
           _adoptFiles(prev, p);
         } else {
           map[p.msgId] = p;
@@ -477,7 +567,10 @@ class TgStore extends ChangeNotifier {
       final map = {for (final p in posts[c.id] ?? const <TgPost>[]) p.msgId: p};
       for (final p in incoming) {
         final prev = map[p.msgId];
-        if (prev != null && _sameVisible(prev, p)) {
+        if (prev != null && _keepsTdlibMedia(prev, p)) {
+          prev.text = p.text.isEmpty ? prev.text : p.text;
+          prev.views = p.views.isEmpty ? prev.views : p.views;
+        } else if (prev != null && _sameVisible(prev, p)) {
           _adoptFiles(prev, p);
         } else {
           map[p.msgId] = p;
@@ -486,22 +579,18 @@ class TgStore extends ChangeNotifier {
       posts[c.id] = collapseAlbumDuplicates(map.values.toList());
     }
     _invalidateVerdicts();
-    if (page.posts.isEmpty) {
-      before[c.id] = null;
-    } else if (page.before != null) {
-      before[c.id] = page.before;
-    } else {
-      before[c.id] = null;
+    if (!keepCursor) {
+      if (page.posts.isEmpty) {
+        before[c.id] = null;
+      } else if (page.before != null) {
+        before[c.id] = page.before;
+      } else {
+        before[c.id] = null;
+      }
     }
     fetchedAt[c.id] = DateTime.now().millisecondsSinceEpoch;
     unawaited(_savePosts(c.id));
     unawaited(_save());
-    ChannelImageBytes.instance.prefetch([
-      for (final post in incoming)
-        for (final media in post.media)
-          if (media.thumb.isNotEmpty) media.thumb,
-      if (c.avatar.isNotEmpty) c.avatar,
-    ], tdlib: tdlib);
   }
 
   void addRule(TgRule rule) {

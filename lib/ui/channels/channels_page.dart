@@ -198,14 +198,38 @@ class ChannelsPageState extends State<ChannelsPage>
     });
   }
 
+  List<TgPost> _viewportPosts() {
+    final entries = store.feed(_only);
+    if (entries.isEmpty) return const [];
+    final anchor = _visibleAnchor();
+    if (anchor == null) return entries.take(8).toList();
+    final index = entries.indexWhere((post) => post.id == anchor.id);
+    if (index < 0) return entries.take(8).toList();
+    final start = index < 2 ? 0 : index - 2;
+    final end = (index + 8).clamp(0, entries.length);
+    return entries.sublist(start, end);
+  }
+
   Future<void> _refreshFeed() async {
     if (_refreshing) return;
-    final anchor = _visibleAnchor();
+    ({String id, double intra, double offset})? anchor;
+    try {
+      anchor = _visibleAnchor();
+    } catch (_) {
+      anchor = null;
+    }
+    final around = _viewportPosts();
     setState(() => _refreshing = true);
     _spin.repeat();
+    final started = DateTime.now();
     try {
-      await store.refresh(_only);
+      await store.refreshWindow(_only, around);
+    } catch (_) {
     } finally {
+      final left =
+          const Duration(milliseconds: 600) -
+          DateTime.now().difference(started);
+      if (left > Duration.zero) await Future<void>.delayed(left);
       _spin.stop();
       _spin.value = 0;
       if (mounted) setState(() => _refreshing = false);

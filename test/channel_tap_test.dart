@@ -54,6 +54,8 @@ void main() {
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 300));
     expect(find.byType(ChannelPlayerPage), findsOneWidget);
+    tester.state<NavigatorState>(find.byType(Navigator)).pop();
+    await tester.pump();
   });
 
   testWidgets('tapping a video without a web url opens the player route', (
@@ -69,6 +71,8 @@ void main() {
     expect(find.byType(ChannelPlayerPage), findsOneWidget);
     await tester.pump();
     expect(find.text('TDLib 登录'), findsOneWidget);
+    tester.state<NavigatorState>(find.byType(Navigator)).pop();
+    await tester.pump();
   });
 
   testWidgets('video, image and menu taps work after leaving and returning', (

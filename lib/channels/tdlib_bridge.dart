@@ -292,12 +292,14 @@ class TdlibBridge extends ChangeNotifier {
     String? channel,
     int? msgId,
     int index = 0,
+    bool loopback = true,
   }) async =>
       await _invoke('preparePlayback', {
             'ref': ref,
             'channel': channel,
             'msgId': msgId,
             'index': index,
+            'loopback': loopback,
           })
           as String;
 
@@ -317,6 +319,13 @@ class TdlibBridge extends ChangeNotifier {
 
   Future<String?> localFile(String ref) async =>
       await _invoke('localFile', {'ref': ref}) as String?;
+
+  Future<void> cancelDownload(String ref) async {
+    if (kIsWeb || !Platform.isAndroid) return;
+    try {
+      await _invoke('cancelDownload', {'ref': ref});
+    } catch (_) {}
+  }
 
   Future<void> setProxy(int port) async {
     if (kIsWeb || !Platform.isAndroid) return;

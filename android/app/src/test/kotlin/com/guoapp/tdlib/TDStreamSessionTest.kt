@@ -23,6 +23,24 @@ class TDStreamSessionTest {
         assertTrue(source.requests.any { it.first == tail })
     }
 
+    @Test
+    fun firstBytesAreReadableWithoutWaitingForTheWholeFile() = runBlocking {
+        val size = 20L * 1024 * 1024
+        val source = FakeSource(size)
+        val session = TDStreamSession(
+            TDFileRef(id = 7, size = size),
+            source,
+            pollMs = 5L,
+            stallTimeoutMs = 400L,
+        )
+        val started = System.nanoTime()
+        val bytes = session.read(0L, 1024)
+        val elapsedMs = (System.nanoTime() - started) / 1_000_000
+        assertTrue(bytes.size == 1024)
+        assertTrue("first bytes took ${elapsedMs}ms", elapsedMs < 500)
+        assertTrue(source.filledCount() < size)
+    }
+
     private class FakeSource(private val size: Long) : TDFileStreamSource {
         val requests = ArrayList<Pair<Long, Long>>()
         private val filled = BooleanArray(size.toInt())
@@ -60,6 +78,8 @@ class TDStreamSessionTest {
         }
 
         override suspend fun cancelDownload(fileId: Int) {}
+
+        fun filledCount(): Long = filled.count { it }.toLong()
 
         private fun fill(offset: Long, count: Long) {
             val start = offset.toInt().coerceAtLeast(0)

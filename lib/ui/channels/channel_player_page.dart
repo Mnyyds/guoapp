@@ -1,6 +1,9 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+
+import '../../playback_preferences.dart';
 
 import '../../app_language.dart';
 import '../../channels/channel_playback.dart';
@@ -70,12 +73,18 @@ class _ChannelPlayerPageState extends State<ChannelPlayerPage> {
   ) async {
     var url = playable;
     if (url.startsWith('tdfile://')) {
+      final engine =
+          ChannelPlaybackHost.store?.playbackPreferences.androidEngine;
+      final loopback =
+          engine == AndroidPlayerEngine.mpv ||
+          defaultTargetPlatform != TargetPlatform.android;
       try {
         url = await widget.store.tdlib.preparePlayback(
           url,
           channel: target.channel,
           msgId: target.msgId,
           index: targetIndex,
+          loopback: loopback,
         );
       } catch (_) {
         final resolved = await widget.store.tdlib.resolvePost(
@@ -112,6 +121,7 @@ class _ChannelPlayerPageState extends State<ChannelPlayerPage> {
                   channel: target.channel,
                   msgId: target.msgId,
                   index: targetIndex,
+                  loopback: loopback,
                 )
               : fresh;
         }
@@ -131,14 +141,11 @@ class _ChannelPlayerPageState extends State<ChannelPlayerPage> {
       var playable = _media.video;
       var target = widget.post;
       var targetIndex = widget.index;
-      final staleFile =
-          _media.thumb.startsWith('tdfile://') ||
-          (playable?.startsWith('tdfile://') ?? false);
       final webVideo = channelVideoNeedsTdlib(
         playable,
         tdlibReady: widget.store.tdlib.status.ready,
       );
-      if ((staleFile || webVideo) && widget.store.tdlib.status.ready) {
+      if (webVideo && widget.store.tdlib.status.ready) {
         final resolved = await widget.store.tdlib.resolvePost(
           widget.post.channel,
           widget.post.msgId,

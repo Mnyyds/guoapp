@@ -26,6 +26,7 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.DefaultDataSource
+import com.guoapp.tdlib.TDLibDataSource
 import androidx.media3.datasource.TransferListener
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.DecoderCounters
@@ -412,8 +413,12 @@ private class ExoPlayerInstance(
     }
         .setTransferListener(transferListener)
 
-    private val dataSourceFactory = DefaultDataSource.Factory(context, httpFactory)
-        .setTransferListener(transferListener)
+    private val dataSourceFactory = DataSource.Factory {
+        ChannelRoutingDataSource(
+            httpFactory.createDataSource(),
+            DefaultDataSource.Factory(context, httpFactory).createDataSource(),
+        )
+    }
 
     private val player: ExoPlayer
     private var activeSurface: Surface? = null
@@ -1290,6 +1295,48 @@ private class ImageReaderSurfaceHost(
     private companion object {
         const val MAX_IN_FLIGHT_IMAGES = 4
         const val MAX_READER_IMAGES = 8
+    }
+}
+
+@OptIn(UnstableApi::class)
+private class ChannelRoutingDataSource(
+    private val http: DataSource,
+    private val local: DataSource,
+) : DataSource {
+    private val listeners = ArrayList<TransferListener>(2)
+    private var current: DataSource? = null
+
+    override fun addTransferListener(transferListener: TransferListener) {
+        listeners.add(transferListener)
+    }
+
+    override fun open(dataSpec: DataSpec): Long {
+        val source = if (TDLibDataSource.accepts(dataSpec.uri)) {
+            TDLibDataSource()
+        } else if (dataSpec.uri.scheme == "http" || dataSpec.uri.scheme == "https") {
+            http
+        } else {
+            local
+        }
+        listeners.forEach(source::addTransferListener)
+        current = source
+        return source.open(dataSpec)
+    }
+
+    override fun read(buffer: ByteArray, offset: Int, length: Int): Int =
+        checkNotNull(current).read(buffer, offset, length)
+
+    override fun getUri(): Uri? = current?.uri
+
+    override fun getResponseHeaders(): Map<String, List<String>> =
+        current?.responseHeaders ?: emptyMap()
+
+    override fun close() {
+        try {
+            current?.close()
+        } finally {
+            current = null
+        }
     }
 }
 

@@ -40,6 +40,30 @@ class ChannelPostCard extends StatefulWidget {
 class _ChannelPostCardState extends State<ChannelPostCard> {
   var _expanded = false;
 
+  Timer? _warm;
+
+  @override
+  void initState() {
+    super.initState();
+    _warm = Timer(const Duration(milliseconds: 350), () {
+      if (!mounted) return;
+      for (final media in widget.post.media) {
+        final playable = media.video;
+        if (media.kind != TgMediaKind.photo &&
+            playable != null &&
+            playable.startsWith('http')) {
+          ChannelMediaCache.instance.warmVideo(playable);
+        }
+      }
+    });
+  }
+
+  @override
+  void dispose() {
+    _warm?.cancel();
+    super.dispose();
+  }
+
   @override
   Widget build(BuildContext context) {
     final p = widget.post;
@@ -390,10 +414,6 @@ class _MediaGrid extends StatelessWidget {
   Widget _cell(BuildContext context, int index, {required double aspect}) {
     final m = post.media[index];
     final video = m.kind != TgMediaKind.photo;
-    final playable = m.video;
-    if (video && playable != null && playable.startsWith('http')) {
-      ChannelMediaCache.instance.warmVideo(playable);
-    }
     return AspectRatio(
       aspectRatio: aspect,
       child: Material(
@@ -417,7 +437,7 @@ class _MediaGrid extends StatelessWidget {
                     channel: post.channel,
                     msgId: post.msgId,
                     index: index,
-                    fallback: m.link.startsWith('http') ? m.link : null,
+                    fallback: channelImageFallback(m.thumb, m.link),
                   ),
                 ),
                 if (video)

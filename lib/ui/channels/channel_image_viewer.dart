@@ -51,7 +51,12 @@ class _ChannelImageViewerState extends State<ChannelImageViewer> {
   void initState() {
     super.initState();
     unawaited(_resolve());
-    ChannelImageBytes.instance.prefetch(_urls, tdlib: widget.tdlib);
+    ChannelImageBytes.instance.prefetch(
+      _urls,
+      tdlib: widget.tdlib,
+      channel: widget.post?.channel,
+      msgId: widget.post?.msgId,
+    );
   }
 
   Future<void> _resolve() async {
@@ -98,12 +103,25 @@ class _ChannelImageViewerState extends State<ChannelImageViewer> {
             controller: _page,
             itemCount: _images.length,
             onPageChanged: (i) {
-              setState(() => _index = i);
-              ChannelImageBytes.instance.prefetch(_urls, tdlib: widget.tdlib);
+              setState(() {
+                _index = i;
+                _failed = false;
+              });
+              ChannelImageBytes.instance.prefetch(
+                _urls.skip(i).take(3),
+                tdlib: widget.tdlib,
+                channel: widget.post?.channel,
+                msgId: widget.post?.msgId,
+              );
             },
             itemBuilder: (context, i) {
               final media = _images[i];
               final url = _urls[i];
+              final mediaIndex = widget.post == null
+                  ? i
+                  : widget.post!.media.indexWhere(
+                      (m) => m.thumb == media.thumb && m.link == media.link,
+                    );
               return RepaintBoundary(
                 child: InteractiveViewer(
                   child: Center(
@@ -116,12 +134,12 @@ class _ChannelImageViewerState extends State<ChannelImageViewer> {
                         previewWidth: widget.previewWidth,
                         channel: widget.post?.channel,
                         msgId: widget.post?.msgId,
-                        index: i,
-                        fallback: media.link.startsWith('http')
-                            ? media.link
-                            : null,
+                        index: mediaIndex < 0 ? i : mediaIndex,
+                        fallback: channelImageFallback(media.thumb, media.link),
                         onFailed: () {
-                          if (mounted) setState(() => _failed = true);
+                          if (mounted && i == _index) {
+                            setState(() => _failed = true);
+                          }
                         },
                       ),
                     ),

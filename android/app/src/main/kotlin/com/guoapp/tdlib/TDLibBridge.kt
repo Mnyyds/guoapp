@@ -52,12 +52,42 @@ class TDLibBridge(
     val baseDir: File = File(ctx.filesDir, "tdlib")
 
     init {
+        shared = this
         methods.setMethodCallHandler(this)
         events.setStreamHandler(this)
         android.util.Log.i("GuoTD", "bridge ready, client not started")
     }
 
+    fun streamSource(): TDFileStreamSource? {
+        val e = engine
+        if (e == null || !auth.isReady) return null
+        return e
+    }
+
+    fun playbackRef(raw: String): TDFileRef? {
+        val parsed = if (raw.startsWith("tdfile://", ignoreCase = true)) {
+            TDFileRef.parse(raw)
+        } else {
+            val path = runCatching { java.net.URI(raw).path }.getOrNull().orEmpty()
+            val query = runCatching { java.net.URI(raw).query }.getOrNull().orEmpty()
+            val id = path.substringAfter("/tdfile/").substringBefore('?').toIntOrNull() ?: return null
+            TDFileRef.parse("tdfile://$id?$query")
+        } ?: return null
+        val id = runBlocking {
+            freshFileId(parsed, null, null, 0, preferVideo = true)
+        }
+        val st = runBlocking { fileStateOrNull(id) }
+        return TDFileRef(
+            id,
+            parsed.mime,
+            parsed.streaming,
+            parsed.size,
+            parsed.remote.ifBlank { st?.remote.orEmpty() },
+        )
+    }
+
     fun dispose() {
+        if (shared === this) shared = null
         methods.setMethodCallHandler(null)
         events.setStreamHandler(null)
         sink = null
@@ -183,6 +213,7 @@ class TDLibBridge(
             call.argument<String>("channel"),
             call.argument<Int>("msgId"),
             call.argument<Int>("index") ?: 0,
+            call.argument<Boolean>("loopback") ?: true,
         )
         "releasePlayback" -> {
             val id = call.argument<Int>("id") ?: 0
@@ -195,6 +226,14 @@ class TDLibBridge(
             null
         }
         "localFile" -> localFile(call.argument<String>("ref").orEmpty())
+        "cancelDownload" -> {
+            val ref = TDFileRef.parse(call.argument<String>("ref"))
+            val e = engine
+            if (ref != null && e != null && ref.id > 0 && !sessions.containsKey(ref.id) && !streamingIds.contains(ref.id)) {
+                scope.launch { runCatching { e.cancelDownload(ref.id) } }
+            }
+            null
+        }
         "pauseDownloads" -> {
             pauseDownloads()
             null
@@ -527,14 +566,24 @@ class TDLibBridge(
         return st.path.takeIf { st.completed && it.isNotEmpty() }
     }
 
-    private suspend fun preparePlayback(raw: String, channel: String?, msgId: Int?, index: Int): String {
+    private suspend fun preparePlayback(raw: String, channel: String?, msgId: Int?, index: Int, loopback: Boolean): String {
         if (raw.startsWith("http://") || raw.startsWith("https://") || raw.startsWith("file://")) return raw
         val parsed = TDFileRef.parse(raw) ?: throw IllegalArgumentException("无效的播放地址")
         if (auth.isStarting) waitUntilSettled()
         val e = requireReady()
-        val id = freshFileId(parsed, channel, msgId, index, preferVideo = true)
-        val st = fileStateOrNull(id) ?: throw IllegalStateException("404 Not Found")
-        val ref = TDFileRef(id, parsed.mime, parsed.streaming, parsed.size, parsed.remote.ifBlank { st.remote })
+        var id = freshFileId(parsed, channel, msgId, index, preferVideo = true)
+        var st = fileStateOrNull(id)
+        if (st == null) {
+            id = freshFileId(parsed, channel, msgId, index, preferVideo = true)
+            st = fileStateOrNull(id) ?: throw IllegalStateException("404 Not Found")
+        }
+        val size = when {
+            st.size > 0L -> st.size
+            st.expectedSize > 0L -> st.expectedSize
+            else -> parsed.size
+        }
+        val ref = TDFileRef(id, parsed.mime, parsed.streaming, size, parsed.remote.ifBlank { st.remote })
+        if (!loopback) return ref.toUriString()
         if (st.completed && st.path.isNotEmpty()) return "file://${st.path}"
         sessions[ref.id] = TDStreamSession(ref, e)
         withContext(Dispatchers.IO) { e.requestDownload(ref.id, 0L, 0L, 32) }
@@ -549,7 +598,12 @@ class TDLibBridge(
         streamPort = sock.localPort
         thread(name = "tdlib-stream", isDaemon = true) {
             while (!sock.isClosed) {
-                val client = runCatching { sock.accept() }.getOrNull() ?: break
+                val client = try {
+                    sock.accept()
+                } catch (_: Throwable) {
+                    if (sock.isClosed) break
+                    continue
+                }
                 thread(isDaemon = true) { serve(client) }
             }
         }
@@ -777,6 +831,7 @@ class TDLibBridge(
     )
 
     companion object {
+        @Volatile var shared: TDLibBridge? = null
         private const val PREFS = "guoapp_tdlib"
         private const val KEY_API_ID = "api_id"
         private const val KEY_API_HASH = "api_hash"
