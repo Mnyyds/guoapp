@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart' show ScrollCacheExtent;
 
@@ -48,6 +49,9 @@ class ChannelsPageState extends State<ChannelsPage>
   var _refreshing = false;
   var _switching = false;
   var _userDrag = false;
+  var _pointerDown = false;
+  var _pendingHoldEnd = false;
+  ScrollMetrics? _holdMetrics;
   var _bad = false;
   var _tickerOn = true;
   var _tdlibWasReady = false;
@@ -63,6 +67,7 @@ class ChannelsPageState extends State<ChannelsPage>
     store.tdlib.addListener(_tdlibChanged);
     VpnController.instance.addListener(_proxyChanged);
     WidgetsBinding.instance.addObserver(this);
+    GestureBinding.instance.pointerRouter.addGlobalRoute(_trackPointer);
     unawaited(_boot());
   }
 
@@ -128,6 +133,7 @@ class ChannelsPageState extends State<ChannelsPage>
     store.tdlib.removeListener(_tdlibChanged);
     VpnController.instance.removeListener(_proxyChanged);
     WidgetsBinding.instance.removeObserver(this);
+    GestureBinding.instance.pointerRouter.removeGlobalRoute(_trackPointer);
     _rememberScroll();
     _add.dispose();
     _scroll.dispose();
@@ -486,17 +492,50 @@ class ChannelsPageState extends State<ChannelsPage>
   bool _holdBars(ScrollNotification n) {
     if (_switching || n.metrics.axis != Axis.vertical) return true;
     if (n is ScrollStartNotification) {
-      _userDrag = n.dragDetails != null;
-      return !_userDrag;
+      if (n.dragDetails == null) return true;
+      _pendingHoldEnd = false;
+      _userDrag = true;
+      return false;
     }
-    if (n is ScrollUpdateNotification) return n.dragDetails == null;
+    if (n is ScrollUpdateNotification) return !_userDrag;
     if (n is ScrollEndNotification) {
-      final user = _userDrag;
+      if (!_userDrag) return true;
+      if (n.dragDetails == null) {
+        _pendingHoldEnd = true;
+        _holdMetrics = n.metrics;
+        scheduleMicrotask(_resolveHoldEnd);
+        return true;
+      }
+      _pendingHoldEnd = false;
       _userDrag = false;
-      return !user;
+      return false;
     }
     if (n is UserScrollNotification) return !_userDrag;
     return true;
+  }
+
+  void _trackPointer(PointerEvent event) {
+    if (event is PointerDownEvent) {
+      _pointerDown = true;
+    } else if (event is PointerUpEvent || event is PointerCancelEvent) {
+      _finishHold();
+    }
+  }
+
+  void _resolveHoldEnd() {
+    if (!mounted || !_pendingHoldEnd || _pointerDown) return;
+    _finishHold();
+  }
+
+  void _finishHold() {
+    _pointerDown = false;
+    if (!_pendingHoldEnd) return;
+    _pendingHoldEnd = false;
+    _userDrag = false;
+    final metrics = _holdMetrics;
+    _holdMetrics = null;
+    if (metrics == null || !mounted) return;
+    ScrollEndNotification(metrics: metrics, context: context).dispatch(context);
   }
 
   Widget _errorCard(TgChannel c) {
