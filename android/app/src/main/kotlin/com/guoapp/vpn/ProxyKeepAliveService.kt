@@ -37,13 +37,13 @@ class ProxyKeepAliveService : Service() {
         startForegroundCompat()
         // Process was killed / device rebooted / task swiped: if the user
         // left the proxy on, bring the core back from the saved profile.
-        LocalProxyController.restoreIfDesired(this)
-        return START_STICKY
+        stopSelf()
+        return START_NOT_STICKY
     }
 
     override fun onTaskRemoved(rootIntent: Intent?) {
-        // Swiping the task away must not stop the proxy; only the manual
-        // switch in the app does.
+        LocalProxyController.stop()
+        stopSelf()
         super.onTaskRemoved(rootIntent)
     }
 
@@ -122,8 +122,6 @@ class ProxyKeepAliveService : Service() {
 class ProxyBootReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent?) {
         if (intent?.action != Intent.ACTION_BOOT_COMPLETED) return
-        if (LocalProxyController.isDesired(context)) {
-            ProxyKeepAliveService.start(context)
-        }
+        LocalProxyController.restoreIfDesired(context)
     }
 }

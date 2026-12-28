@@ -47,21 +47,6 @@
             android:foregroundServiceType="dataSync" android:exported="false" android:stopWithTask="false"/>
         <service android:name=".PlaybackService"
             android:foregroundServiceType="mediaPlayback" android:exported="false"/>
-        <!-- 节点代理保活：用户手动打开后一直保持，手动关闭才停。
-             只代理本 app 勾选模块（127.0.0.1 本地端口，非系统 VPN）。
-             通知为最低重要性且不为它申请通知权限，通知栏不展示。 -->
-        <service android:name="com.guoapp.vpn.ProxyKeepAliveService"
-            android:foregroundServiceType="specialUse" android:exported="false"
-            android:stopWithTask="false">
-            <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
-                android:value="Keep the app-local proxy core running for this app's own traffic until the user turns it off manually."/>
-        </service>
-        <receiver android:name="com.guoapp.vpn.ProxyBootReceiver"
-            android:exported="true" android:enabled="true">
-            <intent-filter>
-                <action android:name="android.intent.action.BOOT_COMPLETED"/>
-            </intent-filter>
-        </receiver>
         <meta-data android:name="flutterEmbedding" android:value="2"/>
     </application>
     <queries>

@@ -191,16 +191,13 @@ class _AppBootstrapState extends State<AppBootstrap>
     setState(() => device = detected);
   }
 
-  /// 订阅代理残留恢复：期望状态为开启时（用户手动打开后一直保持，
-  /// 只有手动关闭才停）不恢复快照，改由 VpnController 自动拉起核心
-  /// 并按新端口重写分流；期望关闭时若留有快照（异常退出残留），
-  /// 立刻恢复原设置并清快照。旧版 subProxy.* 残留一并清理。
+  /// 启动时代理保持关闭。若上次留下分流快照，先恢复用户原来的
+  /// 连接设置。旧版 subProxy.* 残留一并清理。
   Future<void> _restoreProxySettingsIfNeeded(
     SharedPreferences preferences,
   ) async {
-    final desiredRunning = preferences.getBool('vpn.desiredRunning') ?? false;
+    await preferences.setBool('vpn.desiredRunning', false);
     for (final key in ['vpn.snapshot', 'subProxy.snapshot']) {
-      if (desiredRunning && key == 'vpn.snapshot') continue;
       final snapshot = preferences.getString(key);
       if (snapshot == null) continue;
       try {
@@ -261,7 +258,6 @@ class _AppBootstrapState extends State<AppBootstrap>
       await _restoreProxySettingsIfNeeded(
         preferences,
       ).catchError((Object _) {});
-      // 保活：期望开启时启动即自动恢复核心与分流，不等用户进节点页。
       unawaited(VpnController.instance.ensureLoaded());
       // 动画 1.2 秒：前半段专心播动画不抢帧，后半段主页在
       // 遮罩下建好，动画结束淡出遮罩丝滑进主页。

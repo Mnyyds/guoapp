@@ -282,7 +282,7 @@ class TdlibBridge extends ChangeNotifier {
             'channel': channel,
             'msgId': msgId,
             'index': index,
-          })
+          }).timeout(const Duration(seconds: 22))
           as String;
 
   Future<String> preparePlayback(

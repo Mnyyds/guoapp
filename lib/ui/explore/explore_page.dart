@@ -20,6 +20,7 @@ import '../../page_animation.dart';
 import '../detail/detail_page.dart';
 import '../sections/section_switcher.dart';
 import '../widgets/bar_button.dart';
+import '../widgets/proxy_header_button.dart';
 import '../widgets/category_tabs.dart';
 import '../widgets/cloudflare_verify.dart';
 import '../widgets/choice_panel.dart';
@@ -258,6 +259,7 @@ class ExplorePageState extends State<ExplorePage> {
           onOpenSearch: () => openSearch(context, widget.store, source),
           onSearchSubmitted: (query) => _searchSubmitted(source, query),
           leading: [
+            const ProxyHeaderButton(plain: true),
             if (widget.store.blurCoversButton)
               if (CoverBlurScope.of(context) case final blur?)
                 BarButton(

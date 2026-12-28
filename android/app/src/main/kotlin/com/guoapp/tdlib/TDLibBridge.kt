@@ -175,9 +175,15 @@ class TDLibBridge(
         "downloadFile" -> {
             val ref = TDFileRef.parse(call.argument<String>("ref")) ?: throw IllegalArgumentException("无效的 TDLib 文件地址")
             if (auth.isStarting) waitUntilSettled()
-            val id = freshFileId(ref, call.argument<String>("channel"), call.argument<Int>("msgId"), call.argument<Int>("index") ?: 0)
-            val file = withContext(Dispatchers.IO) { requireReady().download(id) }
-            file.absolutePath
+            val id = freshFileId(ref, call.argument<String>("channel"), call.argument<Int>("msgId"), call.argument<Int>("index") ?: 0, preferVideo = false)
+            try {
+                withTimeout(20_000) {
+                    withContext(Dispatchers.IO) { requireReady().download(id) }
+                }.absolutePath
+            } catch (t: Throwable) {
+                runCatching { requireReady().cancelDownload(id) }
+                throw t
+            }
         }
         "preparePlayback" -> preparePlayback(
             call.argument<String>("ref").orEmpty(),
@@ -189,6 +195,10 @@ class TDLibBridge(
             val id = call.argument<Int>("id") ?: 0
             sessions.remove(id)
             streamingIds.remove(id)
+            val e = engine
+            if (e != null && id > 0) {
+                scope.launch { runCatching { e.cancelDownload(id) } }
+            }
             null
         }
         "localFile" -> localFile(call.argument<String>("ref").orEmpty())
@@ -431,12 +441,12 @@ class TDLibBridge(
         return runCatching { withContext(Dispatchers.IO) { requireReady().fileState(id) } }.getOrNull()
     }
 
-    private suspend fun idFromPost(channel: String?, msgId: Int?, index: Int): Int? {
+    private suspend fun idFromPost(channel: String?, msgId: Int?, index: Int, preferVideo: Boolean): Int? {
         if (channel.isNullOrBlank() || msgId == null || msgId <= 0) return null
         val engine = requireReady()
-        val post = withContext(Dispatchers.IO) { engine.getPost(0L, channel, msgId) }
+        val post = withTimeout(8_000) { withContext(Dispatchers.IO) { engine.getPost(0L, channel, msgId) } }
         val media = post?.media?.getOrNull(index) ?: post?.media?.firstOrNull()
-        val fresh = TDFileRef.parse(media?.video ?: media?.thumb) ?: return null
+        val fresh = TDFileRef.parse(mediaDownloadRef(media, preferVideo)) ?: return null
         if (fileStateOrNull(fresh.id) != null) return fresh.id
         if (fresh.remote.isNotBlank() && engine is TDLibJniEngine) {
             val remoteId = runCatching { withContext(Dispatchers.IO) { engine.remoteFileId(fresh.remote) } }.getOrNull()
@@ -445,9 +455,14 @@ class TDLibBridge(
         return null
     }
 
-    private suspend fun freshFileId(ref: TDFileRef, channel: String?, msgId: Int?, index: Int): Int {
+    private suspend fun freshFileId(
+        ref: TDFileRef,
+        channel: String?,
+        msgId: Int?,
+        index: Int,
+        preferVideo: Boolean,
+    ): Int {
         val engine = requireReady()
-        idFromPost(channel, msgId, index)?.let { return it }
         val known = fileStateOrNull(ref.id)
         if (known != null && (ref.remote.isBlank() || known.remote.isBlank() || known.remote == ref.remote)) {
             return ref.id
@@ -456,6 +471,7 @@ class TDLibBridge(
             val remoteId = runCatching { withContext(Dispatchers.IO) { engine.remoteFileId(ref.remote) } }.getOrNull()
             if (remoteId != null && fileStateOrNull(remoteId) != null) return remoteId
         }
+        idFromPost(channel, msgId, index, preferVideo)?.let { return it }
         throw IllegalStateException("404 Not Found")
     }
 
@@ -522,7 +538,7 @@ class TDLibBridge(
         val parsed = TDFileRef.parse(raw) ?: throw IllegalArgumentException("无效的播放地址")
         if (auth.isStarting) waitUntilSettled()
         val e = requireReady()
-        val id = freshFileId(parsed, channel, msgId, index)
+        val id = freshFileId(parsed, channel, msgId, index, preferVideo = true)
         val st = fileStateOrNull(id) ?: throw IllegalStateException("404 Not Found")
         val ref = TDFileRef(id, parsed.mime, parsed.streaming, parsed.size, parsed.remote.ifBlank { st.remote })
         if (st.completed && st.path.isNotEmpty()) return "file://${st.path}"
@@ -574,6 +590,7 @@ class TDLibBridge(
                             target.channel,
                             target.msgId,
                             target.index,
+                            preferVideo = true,
                         )
                     }
                     local = runBlocking { fileStateOrNull(id) }
@@ -598,6 +615,7 @@ class TDLibBridge(
                             target.channel,
                             target.msgId,
                             target.index,
+                            preferVideo = true,
                         )
                     }
                     streamingIds.add(id)

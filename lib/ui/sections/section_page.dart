@@ -34,6 +34,7 @@ import '../../scroll_activity.dart';
 import '../../playback_session.dart' show videoDisplaySize;
 import '../../vpn/subscription_manager.dart';
 import '../widgets/page_header.dart';
+import '../widgets/proxy_header_button.dart';
 import '../widgets/pull_refresh.dart';
 import 'section_switcher.dart';
 
@@ -3321,6 +3322,7 @@ class _MangaSectionState extends State<_MangaSection> {
                               icon: const Icon(Icons.settings_rounded),
                               onPressed: _showCloudLoginSettings,
                             ),
+                          const ProxyHeaderButton(),
                           _blurToggleButton(context, widget.store),
                           IconButton(
                             style: IconButton.styleFrom(
@@ -7183,6 +7185,7 @@ class _AnimeSectionState extends State<_AnimeSection> {
                             },
                           ),
                         ),
+                        const ProxyHeaderButton(),
                         _blurToggleButton(context, widget.store),
                         CoverLayoutToggleButton(moduleKey: 'anime'),
                       ],

@@ -32,6 +32,8 @@ class ChannelImageBytes {
 
   void pause() => _paused = true;
   void resume() => _paused = false;
+  bool get paused => _paused;
+  int get inflightCount => _inflight.length;
 
   void syncProxy() {}
 
@@ -62,7 +64,7 @@ class ChannelImageBytes {
           msgId: msgId,
           index: index,
           fallback: fallback,
-        );
+        ).timeout(const Duration(seconds: 20));
         await file.writeAsBytes(data, flush: false);
         _remember(url, data);
         return data;
@@ -74,8 +76,11 @@ class ChannelImageBytes {
 
   void prefetch(Iterable<String> urls, {TdlibBridge? tdlib}) {
     if (_paused) return;
+    var started = 0;
     for (final url in urls) {
       if (url.isEmpty || _memory.containsKey(url)) continue;
+      if (started >= 8) break;
+      started++;
       CoverLoader.enqueue(() async {
         final bytes = await load(url, tdlib: tdlib);
         return CoverAsset.memory(bytes);
@@ -178,6 +183,7 @@ class ChannelImage extends StatefulWidget {
 class _ChannelImageState extends State<ChannelImage> {
   Uint8List? _bytes;
   CoverRequest? _request;
+  var _retried = false;
 
   @override
   void initState() {
@@ -191,6 +197,7 @@ class _ChannelImageState extends State<ChannelImage> {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.url != widget.url) {
       _request?.cancel();
+      _retried = false;
       _bytes = ChannelImageBytes.instance.memory(widget.url);
       if (_bytes == null) _load();
     }
@@ -217,16 +224,26 @@ class _ChannelImageState extends State<ChannelImage> {
       return CoverAsset.memory(bytes);
     });
     _request = request;
-    request.asset.then((asset) async {
-      final bytes = asset.bytes;
-      if (!mounted || widget.url != url || bytes == null) return;
-      final width = widget.decodeWidth;
-      if (width != null) {
-        await ResizeImage.resizeIfNeeded(width, null, MemoryImage(bytes));
-      }
-      if (!mounted || widget.url != url) return;
-      setState(() => _bytes = bytes);
-    }, onError: (_) {});
+    request.asset.then(
+      (asset) async {
+        final bytes = asset.bytes;
+        if (!mounted || widget.url != url || bytes == null) return;
+        final width = widget.decodeWidth;
+        if (width != null) {
+          await ResizeImage.resizeIfNeeded(width, null, MemoryImage(bytes));
+        }
+        if (!mounted || widget.url != url) return;
+        setState(() => _bytes = bytes);
+      },
+      onError: (_) {
+        if (!mounted || widget.url != url || _retried) return;
+        _retried = true;
+        Future<void>.delayed(const Duration(milliseconds: 400), () {
+          if (!mounted || widget.url != url || _bytes != null) return;
+          _load();
+        });
+      },
+    );
   }
 
   @override

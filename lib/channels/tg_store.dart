@@ -39,7 +39,6 @@ class TgStore extends ChangeNotifier {
   String baseUrl = '';
   bool loaded = false;
   String selectedFeed = '';
-  final feedProgress = <String, Map<String, Object?>>{};
   final _verdicts = <String, TgVerdict>{};
   var _verdictEpoch = 0;
 
@@ -87,18 +86,6 @@ class TgStore extends ChangeNotifier {
                   entry.key.toString(): (entry.value as num?)?.toInt(),
               });
           }
-          final progress = json['feedProgress'];
-          if (progress is Map) {
-            feedProgress
-              ..clear()
-              ..addAll({
-                for (final entry in progress.entries)
-                  if (entry.value is Map)
-                    entry.key.toString(): Map<String, Object?>.from(
-                      entry.value as Map,
-                    ),
-              });
-          }
           client.base = baseUrl.trim().isEmpty
               ? 'https://t.me'
               : baseUrl.trim().replaceAll(RegExp(r'/$'), '');
@@ -137,27 +124,33 @@ class TgStore extends ChangeNotifier {
         'heuristics': heuristics,
         'baseUrl': baseUrl,
         'selectedFeed': selectedFeed,
-        'feedProgress': feedProgress,
         'before': before,
       }),
     );
   }
 
-  Future<void> saveFeedProgress({
-    required String feed,
-    required String channel,
-    required int msgId,
-    required double intra,
-    required double offset,
-  }) async {
+  void rememberSelectedFeed(String feed) {
+    if (selectedFeed == feed) return;
     selectedFeed = feed;
-    feedProgress[feed] = {
-      'channel': channel,
-      'msgId': msgId,
-      'intra': intra,
-      'offset': offset,
-    };
-    await _save();
+    unawaited(_save());
+  }
+
+  Future<void> reloadAfterTdlibReady() async {
+    if (!tdlib.status.ready) return;
+    final targets = [
+      for (final c in visible())
+        if (c.previewUnavailable != null ||
+            (errors[c.id]?.contains('网页预览不可用') ?? false))
+          c,
+    ];
+    if (targets.isEmpty) return;
+    for (final c in targets) {
+      errors.remove(c.id);
+      needsTdLogin.remove(c.id);
+    }
+    notifyListeners();
+    await Future.wait([for (final c in targets) _loadChannel(c, more: false)]);
+    notifyListeners();
   }
 
   Future<void> _savePosts(String id) async {
@@ -239,7 +232,9 @@ class TgStore extends ChangeNotifier {
     final id = p.channel.toLowerCase();
     final list = posts[id];
     if (list == null) return;
-    final idx = list.indexWhere((x) => x.msgId == p.msgId || sameAlbumPost(x, p));
+    final idx = list.indexWhere(
+      (x) => x.msgId == p.msgId || sameAlbumPost(x, p),
+    );
     if (idx >= 0) {
       list[idx] = preferAlbumPost(list[idx], p);
       posts[id] = collapseAlbumDuplicates(list);
@@ -327,11 +322,21 @@ class TgStore extends ChangeNotifier {
           loadedTd = await _loadViaTdlib(c, cursor, more, epoch);
         }
         if ((_epoch[c.id] ?? 0) != epoch) return;
-        if (!loadedTd && webOk) {
+        if (!loadedTd && !tdReady && webOk) {
           await _loadViaWeb(c, cursor, more, epoch);
-        } else if (!loadedTd && !webOk) {
+        } else if (!loadedTd && !tdReady) {
           needsTdLogin.add(c.id);
           errors[c.id] = c.previewUnavailable ?? '需要登录 TDLib';
+        } else if (!loadedTd && tdReady) {
+          if (webOk) await _loadViaWeb(c, cursor, more, epoch);
+          if ((_epoch[c.id] ?? 0) != epoch) return;
+          if (errors[c.id] == null && (posts[c.id] ?? const []).isEmpty) {
+            errors[c.id] = '无法打开该频道';
+          } else if (c.previewUnavailable != null &&
+              errors[c.id] == c.previewUnavailable) {
+            errors[c.id] = '无法打开该频道';
+            needsTdLogin.remove(c.id);
+          }
         }
         if (!more && (_epoch[c.id] ?? 0) == epoch) {
           await _refreshCachedFiles(c, epoch);
@@ -363,6 +368,7 @@ class TgStore extends ChangeNotifier {
       needsTdLogin.remove(c.id);
       tdRestricted.remove(c.id);
       c.previewUnavailable = null;
+      unawaited(_save());
       return true;
     } catch (e) {
       final msg = '$e';
@@ -388,8 +394,12 @@ class TgStore extends ChangeNotifier {
     } on TgClientException catch (e) {
       if (e.previewUnavailable) {
         c.previewUnavailable = e.message;
-        needsTdLogin.add(c.id);
         unawaited(_save());
+        if (tdlib.status.ready) {
+          errors[c.id] = '无法打开该频道';
+          return;
+        }
+        needsTdLogin.add(c.id);
       }
       errors[c.id] = e.message;
     } catch (e) {
@@ -554,4 +564,15 @@ class TgStore extends ChangeNotifier {
     notifyListeners();
     return bundle.rules.length;
   }
+}
+
+bool channelFeedErrorVisible({
+  required String error,
+  required bool tdlibReady,
+  String? previewUnavailable,
+}) {
+  if (!tdlibReady) return true;
+  if (error.contains('网页预览不可用')) return false;
+  if (previewUnavailable != null && error == previewUnavailable) return false;
+  return true;
 }

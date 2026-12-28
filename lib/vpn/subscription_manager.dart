@@ -153,9 +153,8 @@ class VpnController extends ChangeNotifier {
   Future<ResourceSettings> Function(ResourceSettings)? _saveSettings;
   bool _intentionalStop = false;
 
-  /// 期望状态（保活）：用户手动打开后为 true，直到手动关闭才 false。
-  /// 退出界面/划掉任务/进程被杀/重启后据此自动恢复；手动关闭后
-  /// 绝不自动重启。原生侧另有一份同义标记供保活服务/开机恢复用。
+  /// 本次进程内用户是否打开了代理。启动时始终为 false，
+  /// 进程退出后不恢复；切到后台不会因此关掉。
   bool desiredRunning = false;
   int _autoRestartAttempts = 0;
 
@@ -331,7 +330,7 @@ class VpnController extends ChangeNotifier {
           prefs.getString('${_prefix}selectedGroup') ?? selectGroupName;
       selectedNode = prefs.getString('${_prefix}selectedNode') ?? '';
       sortByDelay = prefs.getBool('${_prefix}sortByDelay') ?? false;
-      desiredRunning = prefs.getBool('${_prefix}desiredRunning') ?? false;
+      desiredRunning = false;
       final rawChecked = prefs.getString('${_prefix}checkedModules');
       if (rawChecked != null) {
         final decoded = jsonDecode(rawChecked);
@@ -367,7 +366,12 @@ class VpnController extends ChangeNotifier {
       _loaded = true;
       _listenStatus();
       await refreshStatus();
-      unawaited(_autoRestore());
+      await prefs.setBool('${_prefix}desiredRunning', false);
+      if (status.running) {
+        try {
+          await setRunning(false);
+        } catch (_) {}
+      }
       _scheduleAutoUpdate();
       unawaited(_maybeAutoUpdate());
     } catch (e) {

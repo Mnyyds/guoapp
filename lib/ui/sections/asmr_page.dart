@@ -27,6 +27,7 @@ import '../widgets/category_tabs.dart';
 import '../widgets/cloudflare_verify.dart' show VerifyWebView, verifyProxyFor;
 import '../widgets/choice_panel.dart';
 import '../widgets/page_header.dart';
+import '../widgets/proxy_header_button.dart';
 import '../widgets/pull_refresh.dart';
 import 'section_switcher.dart';
 
@@ -4254,6 +4255,7 @@ class _AsmrPageState extends State<AsmrPage> {
                 frosted: false,
                 title: favorites ? '收藏' : '历史',
                 actions: [
+                  const ProxyHeaderButton(),
                   _asmrBlurToggle(context, widget.store),
                   IconButton(
                     tooltip: _verticalCover ? '横向封面' : '竖向封面',
@@ -4422,6 +4424,7 @@ class _AsmrPageState extends State<AsmrPage> {
                     title: 'ASMR',
                     titleTrailing: const SectionArrow(),
                     actions: [
+                      const ProxyHeaderButton(),
                       _asmrBlurToggle(context, widget.store),
                       IconButton(
                         tooltip: '搜索',

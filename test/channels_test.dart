@@ -4,6 +4,7 @@ import 'package:duanju_app/channels/channel_http.dart';
 import 'package:duanju_app/channels/tg_deeplink.dart';
 import 'package:duanju_app/channels/tg_filter.dart';
 import 'package:duanju_app/channels/tg_models.dart';
+import 'package:duanju_app/channels/tg_store.dart';
 import 'package:duanju_app/channels/tg_parser.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -150,10 +151,43 @@ void main() {
     expect(collapseAlbumDuplicates([web, repost]), hasLength(2));
   });
 
-  test('local tdlib stream stays direct even when channels use the node proxy', () {
+  test(
+    'local tdlib stream stays direct even when channels use the node proxy',
+    () {
+      expect(
+        channelFindProxy(
+          Uri.parse('http://127.0.0.1:4321/tdfile/9?c=demo&m=7'),
+        ),
+        'DIRECT',
+      );
+    },
+  );
+
+  test('tdlib ready hides the web preview unavailable card', () {
+    const message = '@AIguoman18 的网页预览不可用（频道关闭了网页预览或不是公开频道）。可「在 Telegram 中打开」。';
     expect(
-      channelFindProxy(Uri.parse('http://127.0.0.1:4321/tdfile/9?c=demo&m=7')),
-      'DIRECT',
+      channelFeedErrorVisible(
+        error: message,
+        tdlibReady: true,
+        previewUnavailable: message,
+      ),
+      isFalse,
+    );
+    expect(
+      channelFeedErrorVisible(
+        error: message,
+        tdlibReady: false,
+        previewUnavailable: message,
+      ),
+      isTrue,
+    );
+    expect(
+      channelFeedErrorVisible(
+        error: '无法打开该频道',
+        tdlibReady: true,
+        previewUnavailable: message,
+      ),
+      isTrue,
     );
   });
 }

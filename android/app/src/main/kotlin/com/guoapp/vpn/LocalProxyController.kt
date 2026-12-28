@@ -141,23 +141,9 @@ object LocalProxyController {
         }
     }
 
-    /** 服务/开机恢复入口：期望开启且核心未运行时，用已保存的
-     * profile.yaml 重新拉起核心（端口可变，Dart 下次启动时按新端口
-     * 重写分流；app 关闭期间无本 app 流量，不残留死端口问题）。 */
     fun restoreIfDesired(context: Context) {
         init(context)
-        if (!isDesired(context) || running) return
-        worker.execute {
-            if (!isDesired(context) || running) return@execute
-            val home = homeDir(context)
-            val profile = File(home, PROFILE_FILE)
-            if (!profile.exists()) {
-                Log.w(TAG, "desired running but no saved profile; skip restore")
-                return@execute
-            }
-            runCatching { start(profile.readText(Charsets.UTF_8), savedMode(context)) }
-                .onFailure { Log.w(TAG, "restore core failed: ${it.message}") }
-        }
+        setDesired(context, false)
     }
 
     fun addListener(listener: (Map<String, Any?>) -> Unit) {
@@ -219,8 +205,7 @@ object LocalProxyController {
                     refreshCurrentNode()
                     startTrafficWatch()
                     startNetworkWatch(context)
-                    setDesired(context, true, normalizedMode)
-                    ProxyKeepAliveService.start(context)
+                    setDesired(context, false, normalizedMode)
                     emit()
                     return status()
                 } catch (error: Exception) {
@@ -238,7 +223,6 @@ object LocalProxyController {
     }
 
     fun stop(): Boolean {
-        // 手动关闭：清期望状态并停保活服务，之后绝不自动重启。
         appContext?.let { context ->
             setDesired(context, false)
             ProxyKeepAliveService.stop(context)

@@ -414,6 +414,9 @@ class MainActivity : FlutterActivity() {
         exoPlayer = null
         pictureInPictureReceiver?.let { unregisterReceiver(it) }
         pictureInPictureReceiver = null
+        if (isFinishing) {
+            com.guoapp.vpn.LocalProxyController.stop()
+        }
         super.onDestroy()
     }
 

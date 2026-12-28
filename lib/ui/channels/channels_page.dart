@@ -49,8 +49,8 @@ class ChannelsPageState extends State<ChannelsPage>
   var _switching = false;
   var _userDrag = false;
   var _bad = false;
-  var _restored = false;
   var _tickerOn = true;
+  var _tdlibWasReady = false;
 
   TgStore get store => widget.store;
 
@@ -69,13 +69,14 @@ class ChannelsPageState extends State<ChannelsPage>
   void didChangeDependencies() {
     super.didChangeDependencies();
     final on = TickerMode.of(context);
-    if (_tickerOn && !on) unawaited(_saveProgress());
+    if (_tickerOn && !on) _rememberScroll();
+    if (!_tickerOn && on) ChannelImageBytes.instance.resume();
     _tickerOn = on;
   }
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state != AppLifecycleState.resumed) unawaited(_saveProgress());
+    if (state != AppLifecycleState.resumed) _rememberScroll();
   }
 
   Future<void> _boot() async {
@@ -94,11 +95,14 @@ class ChannelsPageState extends State<ChannelsPage>
     } else {
       unawaited(store.refreshIfStale(null));
     }
-    _restoreProgress();
   }
 
   void _changed() {
     if (!mounted || !TickerMode.of(context) || _refreshing) return;
+    if (store.tdlib.status.ready && !_tdlibWasReady) {
+      _tdlibWasReady = true;
+      unawaited(store.reloadAfterTdlibReady());
+    }
     setState(() {});
   }
 
@@ -114,7 +118,7 @@ class ChannelsPageState extends State<ChannelsPage>
     store.tdlib.removeListener(_changed);
     VpnController.instance.removeListener(_proxyChanged);
     WidgetsBinding.instance.removeObserver(this);
-    unawaited(_saveProgress());
+    _rememberScroll();
     _add.dispose();
     _scroll.dispose();
     _spin.dispose();
@@ -123,88 +127,10 @@ class ChannelsPageState extends State<ChannelsPage>
 
   void _rememberScroll() {
     if (_scroll.hasClients) _offsets[_only ?? ''] = _scroll.offset;
-    unawaited(_saveProgress());
+    store.rememberSelectedFeed(_only ?? '');
   }
 
   GlobalKey _keyFor(String id) => _postKeys.putIfAbsent(id, GlobalKey.new);
-
-  Future<void> _saveProgress() async {
-    if (!_scroll.hasClients) return;
-    final entries = store.feed(_only);
-    final listBox = _listKey.currentContext?.findRenderObject();
-    final viewportTop = listBox is RenderBox
-        ? listBox.localToGlobal(Offset.zero).dy
-        : 0.0;
-    TgPost? anchor;
-    var intra = 0.0;
-    for (final post in entries) {
-      final box = _postKeys[post.id]?.currentContext?.findRenderObject();
-      if (box is! RenderBox || !box.hasSize) continue;
-      final top = box.localToGlobal(Offset.zero).dy;
-      final bottom = top + box.size.height;
-      if (bottom > viewportTop + 1) {
-        anchor = post;
-        intra = (viewportTop - top).clamp(0.0, box.size.height);
-        break;
-      }
-    }
-    anchor ??= entries.isEmpty ? null : entries.first;
-    if (anchor == null) return;
-    await store.saveFeedProgress(
-      feed: _only ?? '',
-      channel: anchor.channel,
-      msgId: anchor.msgId,
-      intra: intra,
-      offset: _scroll.offset,
-    );
-  }
-
-  void _restoreProgress() {
-    if (_restored) return;
-    final saved = store.feedProgress[_only ?? ''];
-    if (saved == null) return;
-    _restored = true;
-    final channel = saved['channel'] as String? ?? '';
-    final msgId = (saved['msgId'] as num?)?.toInt() ?? 0;
-    final intra = (saved['intra'] as num?)?.toDouble() ?? 0;
-    final offset = (saved['offset'] as num?)?.toDouble() ?? 0;
-    final id = '${channel.toLowerCase()}/$msgId';
-    final inCache = store.feed(_only).any((p) => p.id == id);
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!_scroll.hasClients) return;
-      if (!inCache) {
-        _scroll.jumpTo(offset.clamp(0.0, _scroll.position.maxScrollExtent));
-        return;
-      }
-      final ctx = _postKeys[id]?.currentContext;
-      if (ctx != null) {
-        Scrollable.ensureVisible(ctx, alignment: 0);
-        if (_scroll.hasClients && intra > 0) {
-          _scroll.jumpTo(
-            (_scroll.offset + intra).clamp(
-              0.0,
-              _scroll.position.maxScrollExtent,
-            ),
-          );
-        }
-        return;
-      }
-      _scroll.jumpTo(offset.clamp(0.0, _scroll.position.maxScrollExtent));
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        final again = _postKeys[id]?.currentContext;
-        if (again == null || !_scroll.hasClients) return;
-        Scrollable.ensureVisible(again, alignment: 0);
-        if (intra > 0 && _scroll.hasClients) {
-          _scroll.jumpTo(
-            (_scroll.offset + intra).clamp(
-              0.0,
-              _scroll.position.maxScrollExtent,
-            ),
-          );
-        }
-      });
-    });
-  }
 
   void _restoreScroll() {
     final offset = _offsets[_only ?? ''] ?? 0;
@@ -355,7 +281,6 @@ class ChannelsPageState extends State<ChannelsPage>
                           _switching = true;
                           setState(() {
                             _only = next;
-                            _restored = true;
                           });
                           _restoreScroll();
                           WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -378,137 +303,144 @@ class ChannelsPageState extends State<ChannelsPage>
               child: NotificationListener<ScrollNotification>(
                 onNotification: _holdBars,
                 child: PullRefresh(
-                onRefresh: () => store.refresh(_only),
-                child: NotificationListener<ScrollNotification>(
-                  onNotification: (n) {
-                    if (n is ScrollEndNotification &&
-                        n.metrics.axis == Axis.vertical) {
-                      unawaited(_saveProgress());
-                    }
-                    if (n.metrics.axis == Axis.vertical &&
-                        n.metrics.pixels >= n.metrics.maxScrollExtent - 1400 &&
-                        store.hasMore(_only)) {
-                      store.loadMore(_only);
-                    }
-                    return false;
-                  },
-                  child: Builder(
-                    builder: (context) {
-                      final errors = [
-                        for (final c in visible)
-                          if ((_only == null || _only == c.id) &&
-                              store.errors[c.id] != null)
-                            c,
-                      ];
-                      final headerCount = 1 + errors.length;
-                      final empty = visible.isEmpty;
-                      final blank = visible.isNotEmpty && entries.isEmpty;
-                      final footer = entries.isNotEmpty && store.hasMore(_only)
-                          ? 1
-                          : 0;
-                      final count =
-                          headerCount +
-                          (empty || blank ? 1 : entries.length) +
-                          footer;
-                      return KeyedSubtree(
-                        key: _listKey,
-                        child: ListView.builder(
-                          controller: _scroll,
-                          key: PageStorageKey<String>(
-                            'channels-${_only ?? ''}',
-                          ),
-                          padding: const EdgeInsets.only(bottom: 120),
-                          scrollCacheExtent: const ScrollCacheExtent.pixels(
-                            480,
-                          ),
-                          itemCount: count,
-                          itemBuilder: (context, index) {
-                            if (index == 0) {
-                              return Padding(
-                                padding: const EdgeInsets.fromLTRB(
-                                  16,
-                                  4,
-                                  16,
-                                  8,
-                                ),
-                                child: Text(
-                                  store.loading.isEmpty || entries.isNotEmpty
-                                      ? tr('{0} 条 · 已屏蔽 {1}', [
-                                          all.length,
-                                          blocked,
-                                        ])
-                                      : tr('刷新中…'),
-                                  style: Theme.of(context).textTheme.bodySmall,
-                                ),
-                              );
-                            }
-                            if (index <= errors.length) {
-                              return _errorCard(errors[index - 1]);
-                            }
-                            final body = index - headerCount;
-                            if (empty) return _empty();
-                            if (blank) {
-                              return store.loading.isNotEmpty
-                                  ? StatusView.loading()
-                                  : StatusView(
-                                      title: tr('下拉刷新，或点右上角刷新'),
-                                      icon: Icons.campaign_outlined,
-                                    );
-                            }
-                            if (body >= entries.length) {
-                              if (store.loading.isNotEmpty) {
-                                return const Padding(
-                                  padding: EdgeInsets.all(20),
-                                  child: Center(
-                                    child: CircularProgressIndicator(),
+                  onRefresh: () => store.refresh(_only),
+                  child: NotificationListener<ScrollNotification>(
+                    onNotification: (n) {
+                      if (n is ScrollEndNotification &&
+                          n.metrics.axis == Axis.vertical) {
+                        _rememberScroll();
+                      }
+                      if (n.metrics.axis == Axis.vertical &&
+                          n.metrics.pixels >=
+                              n.metrics.maxScrollExtent - 1400 &&
+                          store.hasMore(_only)) {
+                        store.loadMore(_only);
+                      }
+                      return false;
+                    },
+                    child: Builder(
+                      builder: (context) {
+                        final errors = [
+                          for (final c in visible)
+                            if ((_only == null || _only == c.id) &&
+                                store.errors[c.id] != null &&
+                                channelFeedErrorVisible(
+                                  error: store.errors[c.id]!,
+                                  tdlibReady: store.tdlib.status.ready,
+                                  previewUnavailable: c.previewUnavailable,
+                                ))
+                              c,
+                        ];
+                        final headerCount = 1 + errors.length;
+                        final empty = visible.isEmpty;
+                        final blank = visible.isNotEmpty && entries.isEmpty;
+                        final footer =
+                            entries.isNotEmpty && store.hasMore(_only) ? 1 : 0;
+                        final count =
+                            headerCount +
+                            (empty || blank ? 1 : entries.length) +
+                            footer;
+                        return KeyedSubtree(
+                          key: _listKey,
+                          child: ListView.builder(
+                            controller: _scroll,
+                            key: PageStorageKey<String>(
+                              'channels-${_only ?? ''}',
+                            ),
+                            padding: const EdgeInsets.only(bottom: 120),
+                            scrollCacheExtent: const ScrollCacheExtent.pixels(
+                              480,
+                            ),
+                            itemCount: count,
+                            itemBuilder: (context, index) {
+                              if (index == 0) {
+                                return Padding(
+                                  padding: const EdgeInsets.fromLTRB(
+                                    16,
+                                    4,
+                                    16,
+                                    8,
+                                  ),
+                                  child: Text(
+                                    store.loading.isEmpty || entries.isNotEmpty
+                                        ? tr('{0} 条 · 已屏蔽 {1}', [
+                                            all.length,
+                                            blocked,
+                                          ])
+                                        : tr('刷新中…'),
+                                    style: Theme.of(
+                                      context,
+                                    ).textTheme.bodySmall,
                                   ),
                                 );
                               }
-                              return Padding(
-                                padding: const EdgeInsets.all(20),
-                                child: Center(
-                                  child: TextButton(
-                                    onPressed: () => store.loadMore(_only),
-                                    child: Text(tr('重试')),
+                              if (index <= errors.length) {
+                                return _errorCard(errors[index - 1]);
+                              }
+                              final body = index - headerCount;
+                              if (empty) return _empty();
+                              if (blank) {
+                                return store.loading.isNotEmpty
+                                    ? StatusView.loading()
+                                    : StatusView(
+                                        title: tr('下拉刷新，或点右上角刷新'),
+                                        icon: Icons.campaign_outlined,
+                                      );
+                              }
+                              if (body >= entries.length) {
+                                if (store.loading.isNotEmpty) {
+                                  return const Padding(
+                                    padding: EdgeInsets.all(20),
+                                    child: Center(
+                                      child: CircularProgressIndicator(),
+                                    ),
+                                  );
+                                }
+                                return Padding(
+                                  padding: const EdgeInsets.all(20),
+                                  child: Center(
+                                    child: TextButton(
+                                      onPressed: () => store.loadMore(_only),
+                                      child: Text(tr('重试')),
+                                    ),
                                   ),
+                                );
+                              }
+                              final p = entries[body];
+                              if (verdicts[p.id]?.blocked == true &&
+                                  !_expanded.contains(p.id)) {
+                                return ListTile(
+                                  leading: const Icon(
+                                    Icons.visibility_off_outlined,
+                                  ),
+                                  title: Text(
+                                    tr('已屏蔽 · {0}', [
+                                      store.channel(p.channel)?.displayName ??
+                                          '@${p.channel}',
+                                    ]),
+                                  ),
+                                  subtitle: Text(verdicts[p.id]?.reason ?? ''),
+                                  trailing: Text(tr('展开')),
+                                  onTap: () =>
+                                      setState(() => _expanded.add(p.id)),
+                                );
+                              }
+                              return RepaintBoundary(
+                                key: _keyFor(p.id),
+                                child: ChannelPostCard(
+                                  post: p,
+                                  channel: store.channel(p.channel),
+                                  store: store,
+                                  blocked: verdicts[p.id]?.blocked == true,
                                 ),
                               );
-                            }
-                            final p = entries[body];
-                            if (verdicts[p.id]?.blocked == true &&
-                                !_expanded.contains(p.id)) {
-                              return ListTile(
-                                leading: const Icon(
-                                  Icons.visibility_off_outlined,
-                                ),
-                                title: Text(
-                                  tr('已屏蔽 · {0}', [
-                                    store.channel(p.channel)?.displayName ??
-                                        '@${p.channel}',
-                                  ]),
-                                ),
-                                subtitle: Text(verdicts[p.id]?.reason ?? ''),
-                                trailing: Text(tr('展开')),
-                                onTap: () =>
-                                    setState(() => _expanded.add(p.id)),
-                              );
-                            }
-                            return RepaintBoundary(
-                              key: _keyFor(p.id),
-                              child: ChannelPostCard(
-                                post: p,
-                                channel: store.channel(p.channel),
-                                store: store,
-                                blocked: verdicts[p.id]?.blocked == true,
-                              ),
-                            );
-                          },
-                        ),
-                      );
-                    },
+                            },
+                          ),
+                        );
+                      },
+                    ),
                   ),
                 ),
-              ),
               ),
             ),
           ],
